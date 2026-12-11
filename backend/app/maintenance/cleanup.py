@@ -13,6 +13,7 @@ import os
 import stat
 
 from .. import db, paths
+from ..dedup import links as dedup_links
 from ..scan import exclude
 
 
@@ -91,15 +92,11 @@ def run_cleanup(ctx) -> dict:
             con.commit()
             db.bump_files_generation()
 
-        # Drop duplicate groups left with fewer than two members (the FK
-        # cascade already removed the stale files' own membership rows).
-        con.execute(
-            "DELETE FROM duplicate_groups WHERE id IN ("
-            "  SELECT g.id FROM duplicate_groups g "
-            "  LEFT JOIN duplicate_members m ON m.group_id = g.id "
-            "  GROUP BY g.id HAVING COUNT(m.file_id) < 2)"
-        )
-        con.commit()
+        # The FK cascade already removed the stale files' duplicate links;
+        # re-derive the groups from the remaining ones.
+        if stale:
+            dedup_links.derive_groups(con)
+            con.commit()
 
         ctx.progress(100)
         ctx.log(f"Checked {total} files, removed {len(gone)} stale and "

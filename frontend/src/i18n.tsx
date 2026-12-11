@@ -139,6 +139,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
 
   task_type_scan: { de: 'Inventur-Scan', en: 'Inventory scan' },
   task_type_dedup_rebuild: { de: 'Duplikatsuche', en: 'Duplicate scan' },
+  task_type_dedup_ingest: { de: 'Duplikatprüfung neuer Dateien', en: 'Duplicate check of new files' },
   task_type_delete: { de: 'Dateien löschen', en: 'Delete files' },
 
   dup_subtitle: {
@@ -200,7 +201,6 @@ const STRINGS: Record<string, { de: string; en: string }> = {
 
   dup_scope_choose: { de: 'Verzeichnis wählen', en: 'Choose directory' },
   dup_scope_all: { de: 'Gesamte Bibliothek', en: 'Entire library' },
-  dup_scope_label: { de: 'Bereich', en: 'Scope' },
   dup_scope_clear: { de: 'Zurücksetzen', en: 'Reset' },
   dup_tree_error: { de: 'Verzeichnis konnte nicht geladen werden.', en: 'Could not load directory.' },
 
@@ -395,6 +395,22 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   settings_auto_strip_hint: {
     de: 'Läuft im Hintergrund, sobald Dateien erkannt und ausreichend angereichert wurden. Fehlgeschlagene Dateien werden nicht automatisch erneut versucht (manuell weiterhin möglich).',
     en: 'Runs in the background once files are detected and sufficiently enriched. Files that already failed are not retried automatically (manual retry still possible).',
+  },
+  settings_auto_rename_enabled: {
+    de: 'Neue Dateien automatisch nach den Regeln umbenennen',
+    en: 'Automatically rename new files by the rules',
+  },
+  settings_auto_rename_hint: {
+    de: 'Läuft im Hintergrund, sobald eine neue oder geänderte Datei vollständig angereichert ist (nach dem automatischen Entfernen der Metadaten). Nur Dateien mit zutreffender Regel werden umbenannt. Achtung: Beim Einschalten werden alle Dateien erfasst, deren Anreicherung bis dahin noch nicht abgeschlossen ist.',
+    en: 'Runs in the background once a new or changed file is fully enriched (after automatic metadata stripping). Only files matched by a rule are renamed. Note: when switched on, every file whose enrichment has not finished yet is included.',
+  },
+  settings_auto_dedup_enabled: {
+    de: 'Neue Dateien automatisch auf Duplikate prüfen',
+    en: 'Automatically check new files for duplicates',
+  },
+  settings_auto_dedup_hint: {
+    de: 'Vergleicht jede vollständig angereicherte Datei (nach Metadaten-Entfernung und Umbenennung) mit der Bibliothek und ergänzt die Duplikatliste. Gelöscht wird nie automatisch. Ist die Option aus, werden die Dateien vorgemerkt und beim Einschalten nachgeholt. Nach geänderten Schwellwerten ist eine neue Duplikatsuche nötig.',
+    en: 'Compares every fully enriched file (after metadata stripping and renaming) with the library and updates the duplicate list. Nothing is ever deleted automatically. While off, files are queued and checked once it is switched on. After changing thresholds, run a new duplicate scan.',
   },
   settings_stash_title: { de: 'Stash', en: 'Stash' },
   settings_stash_enabled: {

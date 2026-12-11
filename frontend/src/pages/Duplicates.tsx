@@ -86,15 +86,20 @@ export default function Duplicates() {
   // first, so ←/→ flips between visually-identical copies for direct comparison.
   const [lightbox, setLightbox] = useState<{ members: Member[]; start: number } | null>(null)
 
-  // Directory scope: null = entire library. `pendingScope` is the tree
-  // selection (applies on the next rebuild); `appliedScope` is what the
-  // currently-shown results were actually scanned with.
-  const [pendingScope, setPendingScope] = useState<string | null>(null)
-  const [appliedScope, setAppliedScope] = useState<string | null>(null)
+  // Directory filter: null = entire library. Only shows duplicates whose
+  // files all lie under the directory; it filters the stored results and
+  // needs no new scan.
+  const [scope, setScope] = useState<string | null>(null)
 
   const list = useQuery<{ groups: Group[] }>({
-    queryKey: ['duplicates', kind],
-    queryFn: () => api(`/api/duplicates${kind ? `?kind=${kind}` : ''}`),
+    queryKey: ['duplicates', kind, scope],
+    queryFn: () => {
+      const params = new URLSearchParams()
+      if (kind) params.set('kind', kind)
+      if (scope) params.set('directory', scope)
+      const qs = params.toString()
+      return api(`/api/duplicates${qs ? `?${qs}` : ''}`)
+    },
     refetchOnWindowFocus: false,
   })
   const groups = list.data?.groups ?? []
@@ -168,16 +173,11 @@ export default function Duplicates() {
 
   // --- Rebuild (duplicate scan) ---
   const [rebuildId, setRebuildId] = useState<string | null>(null)
+  // Always the whole library: recomputes every stored duplicate link.
   const rebuildMut = useMutation({
-    mutationFn: (directory: string | null) =>
-      api<{ task_id: string }>('/api/duplicates/rebuild', {
-        method: 'POST',
-        body: JSON.stringify({ directory }),
-      }),
-    onSuccess: (d, directory) => {
-      setRebuildId(d.task_id)
-      setAppliedScope(directory)
-    },
+    mutationFn: () =>
+      api<{ task_id: string }>('/api/duplicates/rebuild', { method: 'POST' }),
+    onSuccess: (d) => setRebuildId(d.task_id),
   })
   const rebuildTask = useTaskPolling(rebuildId, () => {
     list.refetch()
@@ -189,7 +189,7 @@ export default function Duplicates() {
 
   // Deep-compare toggle. Persisted as a setting (it governs the all-pairs video
   // pass, which is expensive on large unique libraries); changing it takes
-  // effect on the next rebuild, just like the scope selector.
+  // effect on the next rebuild and on files checked from then on.
   const settings = useQuery<Record<string, unknown>>({
     queryKey: ['settings'],
     queryFn: () => api('/api/settings'),
@@ -232,10 +232,10 @@ export default function Duplicates() {
   }, [list.data])
 
   const ignoreMut = useMutation({
-    mutationFn: ({ fileIds }: { fileIds: number[]; groupId: number }) =>
+    mutationFn: ({ fileIds, kind }: { fileIds: number[]; groupId: number; kind: string }) =>
       api('/api/duplicates/ignore', {
         method: 'POST',
-        body: JSON.stringify({ file_ids: fileIds }),
+        body: JSON.stringify({ file_ids: fileIds, kind }),
       }),
     onSuccess: () => { list.refetch() },
   })
@@ -252,7 +252,7 @@ export default function Duplicates() {
   const onToggleIgnore = (g: Group) => {
     const fileIds = g.members.map((m) => m.id)
     if (g.ignored) unignoreMut.mutate({ fileIds, groupId: g.id })
-    else ignoreMut.mutate({ fileIds, groupId: g.id })
+    else ignoreMut.mutate({ fileIds, groupId: g.id, kind: g.kind })
   }
 
   const toggleGroupSelected = (id: number) =>
@@ -266,7 +266,7 @@ export default function Duplicates() {
   const onIgnoreSelectedGroups = () => {
     for (const g of groups) {
       if (selectedGroups.has(g.id) && !g.ignored) {
-        ignoreMut.mutate({ fileIds: g.members.map((m) => m.id), groupId: g.id })
+        ignoreMut.mutate({ fileIds: g.members.map((m) => m.id), groupId: g.id, kind: g.kind })
       }
     }
     setSelectedGroups(new Set())
@@ -274,17 +274,12 @@ export default function Duplicates() {
 
   return (
     <div className="flex h-full flex-col">
-      {/* Row 1: title + scan setup (what the next rebuild covers). Replaces
+      {/* Row 1: title + directory filter + scan setup. Replaces
           the full PageHeader to leave the height to the groups. */}
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <h1 className="font-head text-xl font-semibold tracking-tight">{t('nav_duplicates')}</h1>
         <span className="h-5 w-px bg-line" />
-        <ScopePicker value={pendingScope} onChange={setPendingScope} />
-        {appliedScope && (
-          <Badge tone="neutral" title={appliedScope} className="max-w-[24rem]">
-            {t('dup_scope_label')}: <span className="min-w-0 truncate font-mono font-normal">{appliedScope}</span>
-          </Badge>
-        )}
+        <ScopePicker value={scope} onChange={setScope} />
         <div className="ml-auto flex items-center gap-4">
           <Checkbox
             checked={deepEnabled}
@@ -293,7 +288,7 @@ export default function Duplicates() {
             title={t('dup_deep_enabled_hint')}
             label={t('dup_deep_enabled')}
           />
-          <Button size="sm" onClick={() => rebuildMut.mutate(pendingScope)} disabled={rebuilding}>
+          <Button size="sm" onClick={() => rebuildMut.mutate()} disabled={rebuilding}>
             <IconScan />
             {rebuilding
               ? `${t('dup_rebuilding')} ${Math.round(rebuildTask.data?.progress ?? 0)}%`

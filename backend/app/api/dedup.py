@@ -1,7 +1,9 @@
 """Duplicate endpoints — list derived groups, trigger a rebuild, delete files.
 
-Listing reads the pre-computed ``duplicate_groups`` / ``duplicate_members``
-tables and enriches each group for display: it picks the best copy to keep,
+Listing reads the cached ``duplicate_groups`` / ``duplicate_members`` tables
+(derived from ``duplicate_links``, see ``dedup.links``) -- or, with a
+directory filter, derives the groups of that directory from the links on the
+fly -- and enriches each group for display: it picks the best copy to keep,
 and computes the per-member comparison info (pHash distance for images, the
 per-frame match strip for videos) against that kept reference on the fly — so
 none of that transient comparison data has to be persisted. Rebuild and delete
@@ -15,6 +17,7 @@ from pydantic import BaseModel
 
 from .. import auth, config, db, paths
 from ..dedup import delete as dedup_delete
+from ..dedup import links as dedup_links
 from ..dedup import rebuild as dedup_rebuild
 from ..dedup.bktree import DSU, hamming, parse_hash
 from ..tasks import runner
@@ -31,9 +34,6 @@ MEMBER_COLUMNS = ("id, path, type, size, width, height, duration, codec, mtime, 
 
 # Strongest-evidence-first — matches the detection pass order in dedup/rebuild.py.
 KIND_ORDER = ["exact_image", "exact_video", "exact_other", "visual", "video", "deep"]
-_KIND_RANK_SQL = " ".join(
-    f"WHEN '{k}' THEN {i}" for i, k in enumerate(KIND_ORDER)
-)
 
 
 def _keep_rank(m: dict) -> tuple:
@@ -99,22 +99,16 @@ def _enrich_group(g: dict, members: list[dict], frame_threshold: int) -> dict:
     return {"id": g["id"], "kind": kind, "ignored": bool(g["ignored"]), "members": out_members, "reclaimable": reclaimable}
 
 
-@router.get("/duplicates")
-def list_duplicates(_: str = Depends(auth.current_user), kind: str | None = None):
-    frame_threshold = int(config.get("video_frame_threshold"))
-
+def _cached_groups(con, kind: str | None) -> tuple[list[dict], dict[int, list[dict]]]:
+    """Groups of the whole library, read from the derived-group cache."""
     where = ""
     params: list = []
     if kind:
         where = " WHERE kind = ?"
         params.append(kind)
-
-    con = db.connect()
-    groups = con.execute(
-        f"SELECT id, kind, created_at, ignored FROM duplicate_groups{where} "
-        f"ORDER BY CASE kind {_KIND_RANK_SQL} ELSE {len(KIND_ORDER)} END, id",
-        params,
-    ).fetchall()
+    groups = [dict(g) for g in con.execute(
+        f"SELECT id, kind, ignored FROM duplicate_groups{where}", params
+    ).fetchall()]
 
     # All members in one query instead of one per group.
     members_by_group: dict[int, list[dict]] = {}
@@ -131,36 +125,117 @@ def list_duplicates(_: str = Depends(auth.current_user), kind: str | None = None
     member_sql += "ORDER BY f.path"
     for r in con.execute(member_sql, member_params).fetchall():
         members_by_group.setdefault(r["group_id"], []).append(dict(r))
-    con.close()
+    return groups, members_by_group
 
+
+def _scoped_groups(con, kind: str | None, directory: str) -> tuple[list[dict], dict[int, list[dict]]]:
+    """Groups made only of files under ``directory``.
+
+    Derived on the fly from the stored links whose two files both lie under
+    the directory (see ``links.compute_groups``) -- the cached groups cannot
+    just be filtered by member, two files connected only through a third one
+    outside the directory would stay grouped. Ignored groups come from the
+    cache, if all their files lie under the directory. Derived groups get
+    negative ids (they are not cache rows; ignoring works by file ids).
+    """
+    member_ids: dict[int, list[int]] = {}
+    groups: list[dict] = []
+    for n, (gkind, ids) in enumerate(dedup_links.compute_groups(con, directory), start=1):
+        if kind and gkind != kind:
+            continue
+        groups.append({"id": -n, "kind": gkind, "ignored": 0})
+        member_ids[-n] = ids
+
+    scope_sql, scope_params = db.under_dir(directory, "f.path")
+    where = "g.ignored = 1"
+    params: list = []
+    if kind:
+        where += " AND g.kind = ?"
+        params.append(kind)
+    for g in con.execute(
+        f"SELECT g.id, g.kind FROM duplicate_groups g WHERE {where} AND NOT EXISTS ("
+        "  SELECT 1 FROM duplicate_members m JOIN files f ON f.id = m.file_id "
+        f"  WHERE m.group_id = g.id AND NOT {scope_sql})",
+        params + scope_params,
+    ).fetchall():
+        groups.append({"id": g["id"], "kind": g["kind"], "ignored": 1})
+        member_ids[g["id"]] = [r["file_id"] for r in con.execute(
+            "SELECT file_id FROM duplicate_members WHERE group_id = ?", (g["id"],)
+        ).fetchall()]
+
+    all_ids = sorted({i for ids in member_ids.values() for i in ids})
+    rows: dict[int, dict] = {}
+    for i in range(0, len(all_ids), 500):
+        chunk = all_ids[i:i + 500]
+        for r in con.execute(
+            f"SELECT {MEMBER_COLUMNS} FROM files WHERE id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        ).fetchall():
+            rows[r["id"]] = dict(r)
+    members_by_group = {
+        gid: sorted((rows[i] for i in ids if i in rows), key=lambda m: m["path"])
+        for gid, ids in member_ids.items()
+    }
+    return groups, members_by_group
+
+
+@router.get("/duplicates")
+def list_duplicates(
+    _: str = Depends(auth.current_user),
+    kind: str | None = None,
+    directory: str | None = None,  # absolute path under media_root; None = whole library
+):
+    frame_threshold = int(config.get("video_frame_threshold"))
+
+    scope: str | None = None
+    if directory:
+        try:
+            resolved = paths.resolve_within_root(directory)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="directory outside media root")
+        if resolved != paths.media_root():
+            scope = str(resolved)
+
+    con = db.connect()
+    try:
+        if scope:
+            groups, members_by_group = _scoped_groups(con, kind, scope)
+        else:
+            groups, members_by_group = _cached_groups(con, kind)
+    finally:
+        con.close()
+
+    rank = {k: i for i, k in enumerate(KIND_ORDER)}
+    groups.sort(key=lambda g: (rank.get(g["kind"], len(KIND_ORDER)), g["id"]))
     result = [
-        _enrich_group(dict(g), members_by_group.get(g["id"], []), frame_threshold)
+        _enrich_group(g, members_by_group.get(g["id"], []), frame_threshold)
         for g in groups
     ]
     return {"groups": result}
 
 
-class RebuildRequest(BaseModel):
-    directory: str | None = None  # absolute path under media_root; None = whole library
-
-
 @router.post("/duplicates/rebuild")
-def rebuild_duplicates(req: RebuildRequest, _: str = Depends(auth.current_user)):
-    try:
-        scope = paths.resolve_within_root(req.directory)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="directory outside media root")
-    if not scope.is_dir():
-        raise HTTPException(status_code=404, detail="directory not found")
-    directory = str(scope) if scope != paths.media_root() else None
-
-    task_id = runner.create_task("dedup_rebuild", {"directory": directory})
-    runner.enqueue(task_id, lambda ctx: dedup_rebuild.rebuild(ctx, directory=directory))
+def rebuild_duplicates(_: str = Depends(auth.current_user)):
+    """Recompute every duplicate link of the whole library (reset; needed
+    after changing detection settings)."""
+    task_id = runner.create_task("dedup_rebuild", {})
+    runner.enqueue(task_id, dedup_rebuild.rebuild)
     return {"task_id": task_id}
 
 
 class IgnoreRequest(BaseModel):
     file_ids: list[int]  # all members of the group to mark as "not duplicates"
+    kind: str | None = None  # the group's kind, to keep it listed as ignored
+
+
+def _covered_groups_sql(n: int) -> str:
+    """Cached groups whose members all are among ``n`` given file ids -- the
+    group the request is about, not every group sharing a file with it."""
+    ph = ",".join("?" * n)
+    return (
+        "SELECT group_id FROM duplicate_members GROUP BY group_id "
+        f"HAVING SUM(file_id IN ({ph})) = COUNT(*)"
+    )
 
 
 @router.post("/duplicates/ignore")
@@ -168,52 +243,72 @@ def ignore_group(req: IgnoreRequest, _: str = Depends(auth.current_user)):
     if len(req.file_ids) < 2:
         raise HTTPException(status_code=400, detail="need at least 2 files")
     import time as _time
-    ids = sorted(req.file_ids)
+    ids = sorted(set(req.file_ids))
     pairs = [
         (ids[i], ids[j], _time.time())
         for i in range(len(ids))
         for j in range(i + 1, len(ids))
     ]
-    placeholders = ','.join('?' * len(ids))
     con = db.connect()
-    con.executemany(
-        "INSERT OR IGNORE INTO dedup_ignores(file_id_a, file_id_b, ignored_at) VALUES(?, ?, ?)",
-        pairs,
-    )
-    con.execute(
-        f"UPDATE duplicate_groups SET ignored=1 WHERE id IN "
-        f"(SELECT DISTINCT group_id FROM duplicate_members WHERE file_id IN ({placeholders}))",
-        ids,
-    )
-    con.commit()
-    con.close()
+    try:
+        con.executemany(
+            "INSERT OR IGNORE INTO dedup_ignores(file_id_a, file_id_b, ignored_at) VALUES(?, ?, ?)",
+            pairs,
+        )
+        con.execute(
+            f"UPDATE duplicate_groups SET ignored=1 WHERE id IN ({_covered_groups_sql(len(ids))})",
+            ids,
+        )
+        # A group of the directory view is not a cache row: store it as an
+        # ignored group so it stays listed (greyed out, can be un-ignored).
+        same = con.execute(
+            "SELECT g.id FROM duplicate_groups g "
+            f"WHERE g.ignored = 1 AND g.id IN ({_covered_groups_sql(len(ids))}) "
+            "AND (SELECT COUNT(*) FROM duplicate_members m WHERE m.group_id = g.id) = ?",
+            ids + [len(ids)],
+        ).fetchone()
+        if same is None and req.kind in KIND_ORDER:
+            cur = con.execute(
+                "INSERT INTO duplicate_groups(kind, created_at, ignored) VALUES(?, ?, 1)",
+                (req.kind, _time.time()),
+            )
+            con.executemany(
+                "INSERT INTO duplicate_members(group_id, file_id) VALUES(?, ?)",
+                [(cur.lastrowid, fid) for fid in ids],
+            )
+        # The ignored pairs no longer connect the remaining groups.
+        dedup_links.derive_groups(con)
+        con.commit()
+    finally:
+        con.close()
     return {"pairs_added": len(pairs)}
 
 
 @router.post("/duplicates/unignore")
 def unignore_group(req: IgnoreRequest, _: str = Depends(auth.current_user)):
     """Reverse an ``ignore_group`` call — remove the C(N,2) pairs of this group
-    from the ignore list so it is detected again on the next rebuild."""
+    from the ignore list; the group is derived from its links again right away."""
     if len(req.file_ids) < 2:
         raise HTTPException(status_code=400, detail="need at least 2 files")
-    ids = sorted(req.file_ids)
+    ids = sorted(set(req.file_ids))
     pairs = [
         (ids[i], ids[j])
         for i in range(len(ids))
         for j in range(i + 1, len(ids))
     ]
-    placeholders = ','.join('?' * len(ids))
     con = db.connect()
-    con.executemany(
-        "DELETE FROM dedup_ignores WHERE file_id_a = ? AND file_id_b = ?", pairs
-    )
-    con.execute(
-        f"UPDATE duplicate_groups SET ignored=0 WHERE id IN "
-        f"(SELECT DISTINCT group_id FROM duplicate_members WHERE file_id IN ({placeholders}))",
-        ids,
-    )
-    con.commit()
-    con.close()
+    try:
+        con.executemany(
+            "DELETE FROM dedup_ignores WHERE file_id_a = ? AND file_id_b = ?", pairs
+        )
+        con.execute(
+            f"UPDATE duplicate_groups SET ignored=0 WHERE id IN ({_covered_groups_sql(len(ids))})",
+            ids,
+        )
+        dedup_links.derive_groups(con)
+        con.commit()
+    finally:
+        con.close()
     return {"pairs_removed": len(pairs)}
 
 
@@ -235,10 +330,11 @@ def ignore_stats(_: str = Depends(auth.current_user)):
 @router.post("/duplicates/ignores/reset")
 def reset_ignores(_: str = Depends(auth.current_user)):
     """Clear the whole ignore list. Previously ignored groups become active again
-    immediately; they will also be detected on the next rebuild."""
+    immediately (derived from their links)."""
     con = db.connect()
     cur = con.execute("DELETE FROM dedup_ignores")
     con.execute("UPDATE duplicate_groups SET ignored=0")
+    dedup_links.derive_groups(con)
     con.commit()
     con.close()
     return {"cleared": cur.rowcount}

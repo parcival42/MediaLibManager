@@ -28,6 +28,11 @@ pause this worker for a strip batch only to resume the same backlog seconds
 later -- it is checked right here, only when ``_claim_batch`` comes back
 empty and this worker was about to idle anyway. A strip task can then run
 without costing this worker any pass it wouldn't have paused for regardless.
+The same idle hook drives the rest of the auto chain after it -- auto-rename
+(``rename_auto_enabled``) and the incremental duplicate check
+(``dedup_auto_detect_enabled``) -- see ``_maybe_trigger_followups``. A file
+enters the chain when its enrichment completes (``rename_pending`` /
+``dedup_pending``).
 """
 import logging
 import os
@@ -37,7 +42,9 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import config, db, paths
+from ..dedup import links as dedup_links
 from ..metadata import strip
+from ..rename import engine as rename_engine
 from ..scan import inventory
 from ..tasks import runner
 from . import images, tools, videos
@@ -58,9 +65,11 @@ _thread: threading.Thread | None = None
 _stop = threading.Event()
 _current_file: str | None = None
 
-# Auto metadata-strip state (process-local, reset in start()). See
-# ``_maybe_trigger_auto_strip``.
+# Auto chain state (process-local, reset in start()): the id of the last task
+# each step enqueued. See ``_maybe_trigger_followups``.
 _auto_strip_task_id: str | None = None
+_auto_rename_task_id: str | None = None
+_dedup_task_id: str | None = None
 
 # Per-stage completion samples for the phase ETA, each entry (finished_at, size).
 # Stages 0/1 estimate remaining time by file count, stage 2 (MD5) by bytes —
@@ -158,8 +167,17 @@ def _process_one_leased(row) -> None:
             "AND enrich_stage = ? AND enrich_status = 'pending'",
             (*cols.values(), row["id"], row["path"], src_stage),
         )
-        con.commit()
         written = cur.rowcount > 0
+        # A fully enriched file enters the auto chain (strip -> rename ->
+        # dedup), in the same transaction as its final enrichment write.
+        # Failed files never get here.
+        if written and cols.get("enrich_status") == "done":
+            con.execute("INSERT OR IGNORE INTO dedup_pending(file_id) VALUES(?)", (row["id"],))
+            if config.get("rename_auto_enabled"):
+                con.execute(
+                    "INSERT OR IGNORE INTO rename_pending(file_id) VALUES(?)", (row["id"],)
+                )
+        con.commit()
     finally:
         con.close()
     if not written:
@@ -201,9 +219,119 @@ def _claim_batch(limit: int) -> list:
     return rows
 
 
-def _maybe_trigger_auto_strip() -> None:
+def _in_flight(task_id: str | None) -> bool:
+    if task_id is None:
+        return False
+    con = db.connect()
+    row = con.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    con.close()
+    return bool(row and row["status"] in ("queued", "running"))
+
+
+def _maybe_trigger_followups() -> None:
+    """Run the auto chain after enrichment: strip -> rename -> dedup.
+
+    A step only starts once the previous one has nothing left to do and no
+    task of it is in flight, so a file is renamed after it was stripped and
+    checked for duplicates after it was renamed (strip changes the MD5).
+    """
+    if _maybe_trigger_auto_strip():
+        return
+    if _maybe_trigger_auto_rename():
+        return
+    _maybe_trigger_dedup()
+
+
+def _maybe_trigger_auto_rename() -> bool:
+    """Enqueue a ``rename`` task for the files in ``rename_pending`` that are
+    fully enriched (and no longer waiting for an auto-strip). Returns True
+    while such a task is in flight, so the dedup step waits for it."""
+    global _auto_rename_task_id
+
+    if not config.get("rename_auto_enabled"):
+        return False
+    if _in_flight(_auto_rename_task_id):
+        return True
+    _auto_rename_task_id = None
+
+    con = db.connect()
+    try:
+        ids = [r["file_id"] for r in con.execute(
+            "SELECT p.file_id FROM rename_pending p JOIN files f ON f.id = p.file_id "
+            "WHERE f.present = 1 AND f.enrich_status = 'done'"
+        ).fetchall()]
+    finally:
+        con.close()
+    if ids and config.get("metadata_auto_strip_enabled"):
+        waiting = set(strip.auto_candidate_ids())
+        ids = [i for i in ids if i not in waiting]
+    if not ids:
+        return False
+
+    def run(ctx):
+        try:
+            return rename_engine.apply_renames(ids, ctx)
+        finally:
+            # Also on failure/cancel: a file that fails here would otherwise
+            # re-trigger the task on every idle cycle.
+            c = db.connect()
+            try:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    c.execute(
+                        f"DELETE FROM rename_pending WHERE file_id IN ({','.join('?' * len(chunk))})",
+                        chunk,
+                    )
+                c.commit()
+            finally:
+                c.close()
+
+    task_id = runner.create_task("rename", {"count": len(ids), "auto": True})
+    runner.enqueue(task_id, run)
+    _auto_rename_task_id = task_id
+    return True
+
+
+def _maybe_trigger_dedup() -> None:
+    """Enqueue a ``dedup_ingest`` task for the files in ``dedup_pending`` that
+    are no longer waiting for enrichment, auto-strip or auto-rename."""
+    global _dedup_task_id
+
+    if not config.get("dedup_auto_detect_enabled"):
+        return
+    if _in_flight(_dedup_task_id):
+        return
+    _dedup_task_id = None
+
+    con = db.connect()
+    try:
+        # Missing files are included (the check only drops their links);
+        # entries in rename_pending of files that can no longer be renamed
+        # (missing, enrichment failed) must not block them.
+        ids = [r["file_id"] for r in con.execute(
+            "SELECT d.file_id FROM dedup_pending d JOIN files f ON f.id = d.file_id "
+            "WHERE NOT (f.present = 1 AND f.enrich_status = 'pending') "
+            "AND d.file_id NOT IN ("
+            "  SELECT r.file_id FROM rename_pending r JOIN files f2 ON f2.id = r.file_id "
+            "  WHERE f2.present = 1 AND f2.enrich_status != 'error')"
+        ).fetchall()]
+    finally:
+        con.close()
+    if ids and config.get("metadata_auto_strip_enabled"):
+        waiting = set(strip.auto_candidate_ids())
+        ids = [i for i in ids if i not in waiting]
+    if not ids:
+        return
+
+    task_id = runner.create_task("dedup_ingest", {"count": len(ids)})
+    runner.enqueue(task_id, lambda ctx: dedup_links.ingest(ids, ctx))
+    _dedup_task_id = task_id
+
+
+def _maybe_trigger_auto_strip() -> bool:
     """Enqueue a ``metadata_strip`` task for whatever is currently eligible,
     if unattended stripping is enabled and no such task is already in flight.
+    Returns True while such a task is in flight, so later steps wait for it.
 
     Called only when this worker has just found no more pending enrichment
     work -- see the module docstring for why that timing (rather than a
@@ -215,23 +343,18 @@ def _maybe_trigger_auto_strip() -> None:
     global _auto_strip_task_id
 
     if not config.get("metadata_auto_strip_enabled"):
-        return
-    if _auto_strip_task_id is not None:
-        con = db.connect()
-        row = con.execute(
-            "SELECT status FROM tasks WHERE id = ?", (_auto_strip_task_id,)
-        ).fetchone()
-        con.close()
-        if row and row["status"] in ("queued", "running"):
-            return
-        _auto_strip_task_id = None
+        return False
+    if _in_flight(_auto_strip_task_id):
+        return True
+    _auto_strip_task_id = None
 
     ids = strip.auto_candidate_ids()
     if not ids:
-        return
+        return False
     task_id = runner.create_task("metadata_strip", {"count": len(ids), "auto": True})
     runner.enqueue(task_id, lambda ctx: strip.apply_strip(ids, ctx))
     _auto_strip_task_id = task_id
+    return True
 
 
 def _loop() -> None:
@@ -248,7 +371,7 @@ def _loop() -> None:
             batch = _claim_batch(_batch_size(worker_count))
             if not batch:
                 _current_file = None
-                _maybe_trigger_auto_strip()
+                _maybe_trigger_followups()
                 _stop.wait(IDLE_SLEEP)
                 continue
 
@@ -274,11 +397,13 @@ def _loop() -> None:
 
 def start() -> None:
     """Start the worker thread (idempotent)."""
-    global _thread, _auto_strip_task_id
+    global _thread, _auto_strip_task_id, _auto_rename_task_id, _dedup_task_id
     if _thread and _thread.is_alive():
         return
     _stop.clear()
     _auto_strip_task_id = None
+    _auto_rename_task_id = None
+    _dedup_task_id = None
     _thread = threading.Thread(target=_loop, name="enrich-worker", daemon=True)
     _thread.start()
 
@@ -313,6 +438,7 @@ def retry_file(file_id: int) -> str:
             st = os.stat(path)
         except OSError:
             con.execute("UPDATE files SET present = 0 WHERE id = ?", (file_id,))
+            dedup_links.remove_files(con, [file_id])
             con.commit()
             db.bump_files_generation()
             return "missing"

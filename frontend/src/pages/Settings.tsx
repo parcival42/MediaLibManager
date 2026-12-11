@@ -311,6 +311,34 @@ function AutoStripFields({ form, setForm }: { form: Settings; setForm: (f: Setti
   )
 }
 
+function AutoRenameFields({ form, setForm }: { form: Settings; setForm: (f: Settings) => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="flex flex-col gap-2">
+      <Checkbox
+        checked={Boolean(form.rename_auto_enabled)}
+        onChange={(v) => setForm({ ...form, rename_auto_enabled: v })}
+        label={t('settings_auto_rename_enabled')}
+      />
+      <p className="text-xs text-ink-3">{t('settings_auto_rename_hint')}</p>
+    </div>
+  )
+}
+
+function AutoDedupFields({ form, setForm }: { form: Settings; setForm: (f: Settings) => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="flex flex-col gap-2">
+      <Checkbox
+        checked={Boolean(form.dedup_auto_detect_enabled)}
+        onChange={(v) => setForm({ ...form, dedup_auto_detect_enabled: v })}
+        label={t('settings_auto_dedup_enabled')}
+      />
+      <p className="text-xs text-ink-3">{t('settings_auto_dedup_hint')}</p>
+    </div>
+  )
+}
+
 function StashFields({ form, setForm }: { form: Settings; setForm: (f: Settings) => void }) {
   const { t } = useI18n()
   const [testing, setTesting] = useState(false)
@@ -480,6 +508,8 @@ export default function SettingsPage() {
     payload.dir_watch_interval_minutes = num('dir_watch_interval_minutes', 'settings_dir_watch_interval')
     payload.scan_schedule_cleanup_enabled = Boolean(form.scan_schedule_cleanup_enabled)
     payload.metadata_auto_strip_enabled = Boolean(form.metadata_auto_strip_enabled)
+    payload.rename_auto_enabled = Boolean(form.rename_auto_enabled)
+    payload.dedup_auto_detect_enabled = Boolean(form.dedup_auto_detect_enabled)
     payload.stash_enabled = Boolean(form.stash_enabled)
     payload.stash_url = String(form.stash_url ?? '').trim()
     payload.stash_api_key = String(form.stash_api_key ?? '').trim()
@@ -563,9 +593,18 @@ export default function SettingsPage() {
               busy={busy}
               saved={saved}
               error={saveError}
-            />
+            >
+              <AutoDedupFields form={form} setForm={setForm} />
+            </FieldSection>
           )}
-          {section === 'rename' && <RenameRulesEditor />}
+          {section === 'rename' && (
+            <div className="flex flex-col gap-4">
+              <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>
+                <AutoRenameFields form={form} setForm={setForm} />
+              </FieldSection>
+              <RenameRulesEditor />
+            </div>
+          )}
           {section === 'metadata' && (
             <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>
               <AutoStripFields form={form} setForm={setForm} />

@@ -246,6 +246,8 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
                     (new_stat.st_size, new_md5, new_stat.st_mtime,
                      new_stat.st_dev, new_stat.st_ino, fid),
                 )
+                # The MD5 changed: its exact-duplicate links are stale.
+                con.execute("INSERT OR IGNORE INTO dedup_pending(file_id) VALUES(?)", (fid,))
                 con.commit()
                 stripped += 1
                 changed_paths.append(path)

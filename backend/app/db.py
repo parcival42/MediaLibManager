@@ -66,8 +66,8 @@ CREATE INDEX IF NOT EXISTS idx_files_present_type    ON files(present, type, siz
 CREATE INDEX IF NOT EXISTS idx_files_present_stage   ON files(present, enrich_status, enrich_stage, size);
 
 -- Pairs of files the user has marked as "not duplicates". Stored as normalised
--- (file_id_a < file_id_b) edges; the rebuild skips DSU unions for these pairs.
--- Survives every rebuild because it is independent of duplicate_groups/members.
+-- (file_id_a < file_id_b) edges; deriving groups from duplicate_links skips
+-- these pairs. Survives every rebuild (independent of links and groups).
 CREATE TABLE IF NOT EXISTS dedup_ignores (
     file_id_a INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     file_id_b INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -76,7 +76,32 @@ CREATE TABLE IF NOT EXISTS dedup_ignores (
     CHECK (file_id_a < file_id_b)
 );
 
--- Derived duplicate groups
+-- Duplicate links: the source of truth of duplicate detection, one row per
+-- file pair and kind of evidence (exact / visual / video / deep). Kept until a
+-- file is checked again, deleted or goes missing (see dedup/links.py).
+CREATE TABLE IF NOT EXISTS duplicate_links (
+    file_a INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    file_b INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    kind   TEXT NOT NULL,
+    PRIMARY KEY (file_a, file_b, kind),
+    CHECK (file_a < file_b)
+);
+CREATE INDEX IF NOT EXISTS idx_duplicate_links_b ON duplicate_links(file_b);
+
+-- Files waiting for a step of the auto chain after enrichment
+-- (strip -> rename -> dedup, see enrich/worker.py). Persisted so a restart
+-- does not lose them.
+-- rename_pending: filled only while rename_auto_enabled is on, cleared when it
+-- is switched off. dedup_pending: always filled, processed only while
+-- dedup_auto_detect_enabled is on, so switching it back on catches up.
+CREATE TABLE IF NOT EXISTS rename_pending (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS dedup_pending (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE
+);
+
+-- Duplicate groups derived from duplicate_links (a cache, see dedup/links.py)
 CREATE TABLE IF NOT EXISTS duplicate_groups (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL,                     -- exact_image / exact_video / exact_other / visual / video / deep
@@ -246,9 +271,33 @@ def _migrate(con: sqlite3.Connection) -> None:
             con.execute(f"ALTER TABLE duplicate_groups ADD COLUMN {name} {decl}")
 
 
+def _seed_duplicate_links(con: sqlite3.Connection) -> None:
+    """One-time seed of ``duplicate_links`` from the groups of the last
+    rebuild, for databases created before links existed: without it the
+    first incremental check would re-derive the groups from an empty link
+    table and drop them. Every member pair of a group becomes a link of the
+    group's kind -- an approximation of the real pairs until the next full
+    rebuild."""
+    groups = con.execute("SELECT id, kind FROM duplicate_groups").fetchall()
+    for g in groups:
+        kind = "exact" if g["kind"].startswith("exact") else g["kind"]
+        ids = sorted(r["file_id"] for r in con.execute(
+            "SELECT file_id FROM duplicate_members WHERE group_id = ?", (g["id"],)
+        ).fetchall())
+        con.executemany(
+            "INSERT OR IGNORE INTO duplicate_links(file_a, file_b, kind) VALUES(?, ?, ?)",
+            [(a, b, kind) for i, a in enumerate(ids) for b in ids[i + 1:]],
+        )
+
+
 def init_db() -> None:
     con = connect()
+    had_links = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'duplicate_links'"
+    ).fetchone() is not None
     con.executescript(SCHEMA)
     _migrate(con)
+    if not had_links:
+        _seed_duplicate_links(con)
     con.commit()
     con.close()

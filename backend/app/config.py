@@ -30,6 +30,9 @@ DEFAULTS = {
     "dir_watch_interval_minutes": 5,
     # --- Automatic Title/Comment metadata stripping ---
     "metadata_auto_strip_enabled": False,
+    # --- Auto chain after enrichment (strip -> rename -> dedup) ---
+    "rename_auto_enabled":       False,  # rename newly enriched files by the rename rules
+    "dedup_auto_detect_enabled": False,  # check newly enriched files for duplicates (never deletes)
     # --- Stash integration (targeted rescan after rename / metadata strip) ---
     "stash_enabled":    False,
     "stash_url":        "",   # e.g. http://<stash-host>:9999

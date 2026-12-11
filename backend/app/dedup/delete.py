@@ -2,15 +2,16 @@
 
 Runs as a serial task so it never races the enrichment worker over the same
 files. For each id: remove the file from disk, log it to ``delete_history``, and
-drop its ``files`` row — the ON DELETE CASCADE on ``duplicate_members`` removes
-it from every duplicate group automatically. Groups left
-with fewer than two members afterwards are pruned so the UI never shows a
-"group" of one.
+drop its ``files`` row — the ON DELETE CASCADE on ``duplicate_links`` removes
+its links. The groups are re-derived from the remaining links afterwards, so
+the UI never shows a "group" of one or two files that were only connected
+through a deleted one.
 """
 import os
 import time
 
 from .. import db, paths
+from . import links
 
 
 def _last_copies(con, selected: set[int]) -> dict[int, str]:
@@ -85,14 +86,12 @@ def run_delete(file_ids: list[int], ctx) -> dict:
                 errors += 1
                 ctx.log(f"ERROR deleting {path}: {exc}")
 
-        # Drop groups that no longer have at least two members.
-        con.execute(
-            "DELETE FROM duplicate_groups WHERE id IN ("
-            "  SELECT g.id FROM duplicate_groups g "
-            "  LEFT JOIN duplicate_members m ON m.group_id = g.id "
-            "  GROUP BY g.id HAVING COUNT(m.file_id) < 2)"
-        )
-        con.commit()
+        # The cascade removed the deleted files' links; re-derive the groups
+        # (splits groups that were only connected through a deleted file and
+        # drops those left with fewer than two members).
+        if deleted:
+            links.derive_groups(con)
+            con.commit()
     finally:
         con.close()
         if deleted:

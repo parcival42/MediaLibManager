@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from .. import db
+from ..dedup import links as dedup_links
 from . import exclude
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".heic", ".heif"}
@@ -178,7 +179,7 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
     # sibling directories like "Cat_A" vs "CatXA" and mark them missing below.
     scope_sql, scope_params = db.under_dir(scope_str)
     rows = con.execute(
-        f"SELECT id, path, size, mtime, st_dev, st_ino FROM files WHERE {scope_sql}",
+        f"SELECT id, path, size, mtime, st_dev, st_ino, present FROM files WHERE {scope_sql}",
         scope_params,
     ).fetchall()
     by_path = {r["path"]: r for r in rows}
@@ -190,12 +191,21 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
     missing = db_paths - fs_paths
 
     n_new = n_changed = n_renamed = n_removed = n_unchanged = 0
+    # Files whose duplicate links are no longer valid (changed content, gone).
+    unlink_ids: list[int] = []
+
+    def requeue_if_missing(file_id: int, was_present) -> None:
+        # A file that was marked missing lost its duplicate links; now that it
+        # is back it needs a fresh duplicate check.
+        if not was_present:
+            con.execute("INSERT OR IGNORE INTO dedup_pending(file_id) VALUES(?)", (file_id,))
 
     # Files present in both: detect changes.
     for p in fs_paths & db_paths:
         r = by_path[p]
         st = current[p]
         if r["size"] == st.st_size and r["mtime"] == st.st_mtime:
+            requeue_if_missing(r["id"], r["present"])
             # Refresh the inode too: tools that rewrite a file (exiftool) give
             # it a new one, and a stale inode breaks rename detection later.
             con.execute(
@@ -213,6 +223,8 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
                 (classify(os.path.basename(p)), st.st_size, st.st_mtime,
                  st.st_dev, st.st_ino, now, r["id"]),
             )
+            # Re-checked for duplicates once its enrichment completes again.
+            unlink_ids.append(r["id"])
             n_changed += 1
 
     # Rename detection: match new paths to missing rows by inode + size + mtime.
@@ -228,6 +240,7 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
         if bucket:
             r = bucket.pop()
             missing.discard(r["path"])
+            requeue_if_missing(r["id"], r["present"])
             con.execute(
                 "UPDATE files SET path = ?, present = 1, last_seen = ? WHERE id = ?",
                 (p, now, r["id"]),
@@ -239,6 +252,11 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
         # on a row whose recorded path no longer exists on disk.
         moved = _find_moved_row(con, key, scope_str)
         if moved is not None:
+            con.execute(
+                "INSERT OR IGNORE INTO dedup_pending(file_id) "
+                "SELECT id FROM files WHERE id = ? AND present = 0",
+                (moved,),
+            )
             con.execute(
                 "UPDATE files SET path = ?, present = 1, last_seen = ? WHERE id = ?",
                 (p, now, moved),
@@ -264,10 +282,13 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
             n_unreadable += 1
             continue
         con.execute("UPDATE files SET present = 0 WHERE id = ?", (by_path[p]["id"],))
+        if by_path[p]["present"]:
+            unlink_ids.append(by_path[p]["id"])
         n_removed += 1
     if n_unreadable:
         log(f"WARNING: {n_unreadable} known files under unreadable paths were left as they are.")
 
+    dedup_links.remove_files(con, unlink_ids)
     con.commit()
     con.close()
 

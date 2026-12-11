@@ -1,47 +1,38 @@
 """Exact (byte-identical) duplicate detection — trivial via the stored MD5.
 
-Groups are split by file type so the UI can filter image/video exact
-duplicates separately; a group's MD5 match implies identical bytes, so its
-members are practically always the same type, but a stray mixed-type
-collision falls back to ``exact_other`` rather than being dropped.
+Produces ``exact`` links between every two present files sharing an MD5. The
+group kind shown in the UI (``exact_image``/``exact_video``/``exact_other``)
+is derived from the members' file types when the links are turned into groups
+(see ``links.compute_groups``).
 """
 import sqlite3
 
 
-def find_exact_groups(
-    con: sqlite3.Connection, scope: tuple[str, list] | None = None
-) -> list[tuple[str, list[int]]]:
-    """Group present files that share an identical MD5.
+def find_exact_links(
+    con: sqlite3.Connection, targets: set[int] | None
+) -> set[tuple[int, int]]:
+    """Pairs ``(a, b)`` with ``a < b`` of present files sharing an MD5.
 
-    Returns ``(kind, file_ids)`` tuples — kind is ``exact_image``/``exact_video``/
-    ``exact_other`` depending on the group's file type. Each group has at least
-    two members.
+    With ``targets`` only pairs involving at least one target file are
+    returned; ``None`` means the whole library.
     """
-    where = "present = 1 AND md5 IS NOT NULL AND md5 != ''"
-    params: list = []
-    if scope:
-        where += " AND " + scope[0]
-        params += scope[1]
-
     rows = con.execute(
-        f"SELECT id, type, md5 FROM files WHERE {where}", params
+        "SELECT id, md5 FROM files WHERE present = 1 AND md5 IS NOT NULL AND md5 != ''"
     ).fetchall()
 
-    by_md5: dict[str, list[tuple[int, str]]] = {}
+    by_md5: dict[str, list[int]] = {}
     for r in rows:
-        by_md5.setdefault(r["md5"], []).append((r["id"], r["type"]))
+        by_md5.setdefault(r["md5"], []).append(r["id"])
 
-    groups: list[tuple[str, list[int]]] = []
-    for items in by_md5.values():
-        if len(items) < 2:
+    pairs: set[tuple[int, int]] = set()
+    for ids in by_md5.values():
+        if len(ids) < 2:
             continue
-        ids = sorted(fid for fid, _ in items)
-        types = {t for _, t in items}
-        if types == {"image"}:
-            kind = "exact_image"
-        elif types == {"video"}:
-            kind = "exact_video"
-        else:
-            kind = "exact_other"
-        groups.append((kind, ids))
-    return groups
+        if targets is not None and not any(i in targets for i in ids):
+            continue
+        ids.sort()
+        for i, a in enumerate(ids):
+            for b in ids[i + 1:]:
+                if targets is None or a in targets or b in targets:
+                    pairs.add((a, b))
+    return pairs

@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import auth, config, stash
+from .. import auth, config, db, stash
 
 router = APIRouter(prefix="/api")
 
@@ -79,6 +79,13 @@ def update_settings(values: dict, _: str = Depends(auth.current_user)):
     if invalid:
         raise HTTPException(status_code=400, detail=f"invalid value for: {', '.join(invalid)}")
     config.set_many(allowed)
+    # Switching auto-rename off drops the files still waiting for it; they
+    # are then free for the dedup step (which waits for rename_pending).
+    if allowed.get("rename_auto_enabled") is False:
+        con = db.connect()
+        con.execute("DELETE FROM rename_pending")
+        con.commit()
+        con.close()
     return config.get_all()
 
 
