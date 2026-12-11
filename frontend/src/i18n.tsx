@@ -14,7 +14,6 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   nav_rename: { de: 'Umbenennen', en: 'Rename' },
   nav_metadata: { de: 'Metadaten', en: 'Metadata' },
   nav_tasks: { de: 'Tasks', en: 'Tasks' },
-  nav_statistics: { de: 'Statistik', en: 'Statistics' },
   nav_settings: { de: 'Einstellungen', en: 'Settings' },
 
   enrichment: { de: 'Anreicherung', en: 'Enrichment' },
@@ -64,6 +63,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   no_files: { de: 'Keine Dateien. Starte einen Scan, um die Bibliothek zu erfassen.', en: 'No files. Start a scan to index the library.' },
   files_total: { de: 'Dateien', en: 'files' },
   lib_missing_toggle: { de: 'Fehlende Dateien', en: 'Missing files' },
+  lib_errors_toggle: { de: 'Enrichment-Fehler', en: 'Enrichment errors' },
   lib_missing_total: { de: 'fehlende Dateien', en: 'missing files' },
   lib_missing_badge: { de: 'Fehlt', en: 'Missing' },
   lib_missing_none: {
@@ -76,26 +76,6 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   detail_duration: { de: 'Dauer', en: 'Duration' },
   detail_path: { de: 'Pfad', en: 'Path' },
 
-  ov_subtitle: {
-    de: 'Zentrale Verwaltung deiner Mediensammlung.',
-    en: 'Central control for your media collection.',
-  },
-  ov_library_desc: {
-    de: 'Bestand durchsuchen, filtern und Details ansehen.',
-    en: 'Browse, filter and inspect your indexed files.',
-  },
-  ov_dup_desc: {
-    de: 'Exakte und visuell ähnliche Duplikate finden.',
-    en: 'Find exact and visually similar duplicates.',
-  },
-  ov_rename_desc: {
-    de: 'Dateien regelbasiert umbenennen (Vorschau + Anwenden).',
-    en: 'Rename files by rules (preview then apply).',
-  },
-  ov_meta_desc: {
-    de: 'Title/Comment entfernen — mit Backup und Integritätscheck.',
-    en: 'Strip title/comment — with backup and integrity check.',
-  },
   files_indexed: { de: 'Dateien erfasst', en: 'files indexed' },
   status: { de: 'Status', en: 'Status' },
   enrich_status_done: { de: 'Angereichert', en: 'Enriched' },
@@ -105,7 +85,6 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   next: { de: 'Nächstes', en: 'Next' },
   dup_frame_alt: { de: 'Einzelbild', en: 'Frame' },
   login_failed: { de: 'Anmeldung fehlgeschlagen.', en: 'Sign-in failed.' },
-  ov_files_link: { de: 'Zur Statistik', en: 'View statistics' },
   language_toggle: { de: 'Sprache wechseln', en: 'Switch language' },
   size: { de: 'Größe', en: 'Size' },
   no_preview: { de: 'Keine Vorschau im Browser möglich — bitte herunterladen.', en: 'No in-browser preview — please download.' },
@@ -257,6 +236,11 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   ren_pending_section: { de: 'Wartet auf Anreicherung', en: 'Pending enrichment' },
 
   ren_tab_rules: { de: 'Regeln', en: 'Rules' },
+  ren_tab_apply: { de: 'Regeln anwenden', en: 'Apply rules' },
+  ren_rules_tab_subtitle: {
+    de: 'Regelwerk pflegen: Filter, Regeln und Ordnerzuordnungen.',
+    en: 'Maintain the rule set: filters, rules and directory assignments.',
+  },
   ren_tab_quick: { de: 'Schnellbearbeitung', en: 'Quick edit' },
   ren_quick_subtitle: {
     de: 'Wörter, Phrasen oder Zeichen aus Dateinamen eines Verzeichnisses entfernen oder ersetzen.',
@@ -355,10 +339,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
     de: 'Felder nicht lesbar (evtl. extern bereits entfernt)',
     en: 'Fields unreadable (may already be stripped externally)',
   },
-  md_history: { de: 'Verlauf', en: 'History' },
-  md_status_ok: { de: 'OK', en: 'OK' },
-  md_status_failed: { de: 'Fehlgeschlagen', en: 'Failed' },
-  md_status_error: { de: 'Fehler', en: 'Error' },
+  md_history_link: { de: 'Verlauf ansehen', en: 'View history' },
 
   settings_schedule_title: { de: 'Geplanter Scan', en: 'Scheduled scan' },
   settings_schedule_enabled: { de: 'Automatischen Scan aktivieren', en: 'Enable automatic scan' },
@@ -577,27 +558,70 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   ren_assignment_none: { de: 'Keine Zuordnungen.', en: 'No assignments.' },
   ren_choose_directory: { de: 'Verzeichnis wählen', en: 'Choose directory' },
 
-  stats_subtitle: {
-    de: 'Bestand, Deduplizierung und Metadaten-Bereinigung auf einen Blick.',
-    en: 'Library composition, deduplication and metadata cleanup at a glance.',
+  // --- Overview ---
+  period_24h: { de: '24 h', en: '24 h' },
+  period_7d: { de: '7 Tage', en: '7 days' },
+  period_30d: { de: '30 Tage', en: '30 days' },
+  ov_running_title: { de: 'Läuft gerade', en: 'Running now' },
+  ov_idle: { de: 'ruht', en: 'idle' },
+  ov_queued: { de: 'in Warteschlange', en: 'queued' },
+  ov_to_tasks: { de: 'Zu den Tasks', en: 'Open tasks' },
+  ov_pending_title: { de: 'Steht an', en: 'Pending' },
+  ov_pending_desc: { de: 'Aktueller Stand der Pipeline.', en: 'Current state of the pipeline.' },
+  ov_pending_enrichment: { de: 'Enrichment ausstehend', en: 'Enrichment pending' },
+  ov_pending_enrich_errors: { de: 'Enrichment-Fehler', en: 'Enrichment errors' },
+  ov_pending_strip: { de: 'Metadaten zu entfernen', en: 'Metadata to strip' },
+  ov_pending_rename: { de: 'Zum Umbenennen vorgemerkt', en: 'Queued for renaming' },
+  ov_pending_dedup: { de: 'Zur Duplikatprüfung vorgemerkt', en: 'Queued for duplicate check' },
+  ov_happened_title: { de: 'Passiert', en: 'Happened' },
+  ov_happened_desc_24h: { de: 'In den letzten 24 Stunden.', en: 'In the last 24 hours.' },
+  ov_happened_desc_7d: { de: 'In den letzten 7 Tagen.', en: 'In the last 7 days.' },
+  ov_happened_desc_30d: { de: 'In den letzten 30 Tagen.', en: 'In the last 30 days.' },
+  ov_lifetime: { de: 'Seit Beginn', en: 'All time' },
+  ov_lifetime_stripped: { de: 'bereinigt', en: 'stripped' },
+  ov_lifetime_deleted: { de: 'gelöscht', en: 'deleted' },
+  ov_lifetime_freed: { de: 'freigegeben', en: 'reclaimed' },
+
+  // --- File events / history ---
+  event_new: { de: 'Neu erkannt', en: 'New' },
+  event_stripped: { de: 'Metadaten entfernt', en: 'Metadata stripped' },
+  event_strip_failed: { de: 'Entfernen fehlgeschlagen', en: 'Strip failed' },
+  event_renamed: { de: 'Umbenannt', en: 'Renamed' },
+  event_rename_skipped: { de: 'Nicht umbenannt', en: 'Not renamed' },
+  reason_no_rule: { de: 'keine Regel', en: 'no rule' },
+  reason_unchanged: { de: 'Name passt bereits', en: 'name already fits' },
+  reason_error: { de: 'Fehler', en: 'error' },
+  reason_failed: { de: 'Integritätscheck fehlgeschlagen', en: 'integrity check failed' },
+  origin_auto: { de: 'automatisch', en: 'automatic' },
+  origin_rules: { de: 'Regeln (manuell)', en: 'rules (manual)' },
+  origin_quick: { de: 'Schnellbearbeitung', en: 'quick edit' },
+  origin_single: { de: 'Einzeldatei', en: 'single file' },
+  origin_manual: { de: 'manuell', en: 'manual' },
+  history_title: { de: 'Verlauf', en: 'History' },
+  history_entries: { de: 'Einträge', en: 'entries' },
+  history_reason: { de: 'Grund', en: 'Reason' },
+  history_all_reasons: { de: 'Alle Gründe', en: 'All reasons' },
+  history_rule: { de: 'Regel', en: 'Rule' },
+  history_all_rules: { de: 'Alle Regeln', en: 'All rules' },
+  history_origin: { de: 'Herkunft', en: 'Origin' },
+  history_all_origins: { de: 'Jede Herkunft', en: 'Any origin' },
+  history_empty: { de: 'Keine Einträge im gewählten Zeitraum.', en: 'No entries in the selected period.' },
+  history_open_rule: { de: 'Regel im Editor öffnen', en: 'Open rule in the editor' },
+
+  // --- Settings: automation ---
+  settings_automation_title: { de: 'Automatik', en: 'Automation' },
+  settings_automation_desc: {
+    de: 'Neue Dateien durchlaufen diese Schritte in dieser Reihenfolge.',
+    en: 'New files pass through these steps in this order.',
   },
-  stats_library_title: { de: 'Bibliothek', en: 'Library' },
-  stats_files_total: { de: 'Dateien erfasst', en: 'files indexed' },
-  stats_total_size: { de: 'Gesamtgröße', en: 'Total size' },
-  stats_dedup_title: { de: 'Deduplizierung', en: 'Deduplication' },
-  stats_dedup_removed: { de: 'Dateien entfernt', en: 'files removed' },
-  stats_dedup_freed: { de: 'Speicher freigegeben', en: 'space reclaimed' },
-  stats_dedup_empty: {
-    de: 'Noch keine Duplikate gelöscht.',
-    en: 'No duplicates deleted yet.',
+  settings_automation_scan: { de: 'Scan', en: 'Scan' },
+  settings_automation_enrich_hint: {
+    de: 'Läuft immer im Hintergrund, sobald neue oder geänderte Dateien erkannt werden.',
+    en: 'Always runs in the background as soon as new or changed files are detected.',
   },
-  stats_metadata_title: { de: 'Metadaten entfernt', en: 'Metadata stripped' },
-  stats_metadata_stripped: { de: 'Dateien bereinigt', en: 'files cleaned' },
-  stats_metadata_failed: { de: 'fehlgeschlagen', en: 'failed' },
-  stats_metadata_errors: { de: 'Fehler', en: 'errors' },
-  stats_metadata_empty: {
-    de: 'Noch keine Metadaten entfernt.',
-    en: 'No metadata stripped yet.',
+  settings_field_event_retention: {
+    de: 'Verlauf aufbewahren (Tage)',
+    en: 'Keep history (days)',
   },
 }
 

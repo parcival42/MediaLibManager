@@ -19,7 +19,7 @@ the same parameters instead of trusting client-supplied names.
 import os
 import re
 
-from .. import db
+from .. import db, events
 from . import engine, rules
 
 
@@ -145,6 +145,6 @@ def apply(file_ids: list[int], directory: str, recursive: bool, terms: list[str]
             return None
         return compute_target(f["path"], terms, replacement)
 
-    result = engine.apply_batch(rows, target_for, ctx)
+    result = engine.apply_batch(rows, target_for, ctx, events.ORIGIN_QUICK)
     result["skipped"] += len(file_ids) - len(rows)  # ids no longer in the DB
     return result

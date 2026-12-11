@@ -54,6 +54,7 @@ DEFAULTS = {
     ],
     # --- Task history ---
     "task_history_retention_days": 30,  # finished task rows older than this get pruned
+    "file_event_retention_days":   90,  # file_events rows (overview / history) older than this get pruned
     # --- Enrichment ---
     "enrich_settle_seconds": 120,  # skip a freshly-changed file until its recorded mtime is this old
     # --- Duplicate detection (comparison-time only; changing these just needs a

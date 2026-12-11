@@ -194,6 +194,27 @@ CREATE TABLE IF NOT EXISTS delete_history (
     size       INTEGER,
     deleted_at REAL
 );
+
+-- Per-file history of what the pipeline did (see events.py). No FK on
+-- file_id: the history outlives deleted files, and path/rule_name are
+-- snapshots of the moment the event happened. Pruned after
+-- file_event_retention_days.
+CREATE TABLE IF NOT EXISTS file_events (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts        REAL NOT NULL,
+    file_id   INTEGER,
+    path      TEXT NOT NULL,
+    event     TEXT NOT NULL,   -- new / stripped / strip_failed / renamed / rename_skipped
+    origin    TEXT,            -- auto / rules / quick / single (renames, strips)
+    rule_id   INTEGER,
+    rule_name TEXT,
+    old_path  TEXT,            -- path before a rename
+    reason    TEXT,            -- rename_skipped: no_rule / unchanged / error; strip_failed: failed / error
+    detail    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_file_events_event_ts ON file_events(event, ts);
+CREATE INDEX IF NOT EXISTS idx_file_events_ts       ON file_events(ts);
+CREATE INDEX IF NOT EXISTS idx_file_events_rule     ON file_events(rule_id);
 """
 
 

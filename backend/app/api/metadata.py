@@ -1,4 +1,4 @@
-"""Metadata endpoints -- Title/Comment strip candidates, apply, history.
+"""Metadata endpoints -- Title/Comment strip candidates, apply.
 
 Candidates is a plain read (pure DB derivation, like ``/api/duplicates``);
 strip goes through the serial task queue since it touches the filesystem.
@@ -37,8 +37,3 @@ def strip_metadata(req: StripRequest, _: str = Depends(auth.current_user)):
     task_id = runner.create_task("metadata_strip", {"count": len(ids)})
     runner.enqueue(task_id, lambda ctx: strip.apply_strip(ids, ctx))
     return {"task_id": task_id}
-
-
-@router.get("/history")
-def metadata_history(limit: int = 200, _: str = Depends(auth.current_user)):
-    return {"history": strip.history(limit=limit)}

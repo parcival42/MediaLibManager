@@ -1,7 +1,8 @@
 /**
  * Top navigation bar — the app's primary chrome.
  *
- * Left: brand (links to the Overview). Center: the four main functions.
+ * Left: brand (links to the Overview, the central check page). Center: the
+ * work pages (Library, Rename, Duplicates).
  * Right: running Tasks, system Settings, theme/language toggles and the user
  * menu. Replaces the former left Sidebar + StatusBar.
  */
@@ -17,11 +18,10 @@ import type { StashStatusData } from '../pages/StashStatus'
 const ACTIVE_TASK = new Set(['queued', 'running'])
 
 const MAIN = [
+  { to: '/', key: 'nav_overview' },
   { to: '/library', key: 'nav_library' },
-  { to: '/duplicates', key: 'nav_duplicates' },
   { to: '/rename', key: 'nav_rename' },
-  { to: '/metadata', key: 'nav_metadata' },
-  { to: '/statistics', key: 'nav_statistics' },
+  { to: '/duplicates', key: 'nav_duplicates' },
 ]
 
 export default function TopNav({
@@ -92,6 +92,7 @@ export default function TopNav({
           <NavLink
             key={item.to}
             to={item.to}
+            end={item.to === '/'}
             className={({ isActive }) =>
               [
                 'shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition',

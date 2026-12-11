@@ -17,7 +17,7 @@ import os
 import time
 from pathlib import Path
 
-from .. import db
+from .. import db, events
 from ..dedup import links as dedup_links
 from . import exclude
 
@@ -263,13 +263,14 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
             )
             n_renamed += 1
         else:
-            con.execute(
+            cur = con.execute(
                 "INSERT INTO files(path, type, size, mtime, st_dev, st_ino, present, "
                 "enrich_stage, enrich_status, first_seen, last_seen) "
                 "VALUES(?, ?, ?, ?, ?, ?, 1, 0, 'pending', ?, ?)",
                 (p, classify(os.path.basename(p)), st.st_size, st.st_mtime,
                  st.st_dev, st.st_ino, now, now),
             )
+            events.record(con, events.NEW, cur.lastrowid, p)
             n_new += 1
 
     # Whatever is still missing has truly disappeared. `last_seen` is

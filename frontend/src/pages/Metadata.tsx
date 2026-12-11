@@ -4,18 +4,17 @@ import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import { formatSize, formatDuration } from '../utils'
 import {
-  Badge,
   Button,
+  buttonClass,
   EmptyState,
   LoadingPane,
   PageHeader,
-  SectionTitle,
   SelectionBar,
-  type Tone,
 } from '../components/ui'
 import { IconRefresh } from '../components/icons'
 import ScopePicker from '../components/ScopePicker'
 import { useTaskPolling } from '../components/TaskProgress'
+import { Link } from 'react-router-dom'
 
 interface MetaField {
   name: string
@@ -31,23 +30,6 @@ interface Candidate {
   fields: MetaField[]
 }
 
-interface HistoryItem {
-  id: number
-  path: string
-  filename: string
-  modified_at: string
-  duration_check: string
-  phash_check: string
-  status: string
-  errormsg: string | null
-}
-
-const STATUS_TONE: Record<string, Tone> = {
-  ok: 'accent',
-  failed: 'warn',
-  error: 'danger',
-}
-
 export default function Metadata() {
   const { t } = useI18n()
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -60,12 +42,6 @@ export default function Metadata() {
     refetchOnWindowFocus: false,
   })
   const candidates = list.data?.candidates ?? []
-
-  const history = useQuery<{ history: HistoryItem[] }>({
-    queryKey: ['metadata-history'],
-    queryFn: () => api('/api/metadata/history?limit=50'),
-    refetchOnWindowFocus: false,
-  })
 
   // Selection starts empty on every (re)load -- stripping is an explicit,
   // deliberate action, never pre-selected.
@@ -94,7 +70,6 @@ export default function Metadata() {
   })
   const stripTask = useTaskPolling(stripId, () => {
     list.refetch()
-    history.refetch()
     setStripId(null)
   })
   // stripId stays set until a terminal status (covers 'queued'); a poll that
@@ -113,10 +88,15 @@ export default function Metadata() {
         title={t('nav_metadata')}
         subtitle={t('md_subtitle')}
         actions={
-          <Button variant="subtle" onClick={() => list.refetch()} disabled={list.isFetching}>
-            <IconRefresh />
-            {t('md_refresh')}
-          </Button>
+          <>
+            <Link to="/history?event=stripped" className={buttonClass('ghost')}>
+              {t('md_history_link')}
+            </Link>
+            <Button variant="subtle" onClick={() => list.refetch()} disabled={list.isFetching}>
+              <IconRefresh />
+              {t('md_refresh')}
+            </Button>
+          </>
         }
       />
 
@@ -190,29 +170,6 @@ export default function Metadata() {
               </div>
             </label>
           ))}
-        </div>
-      )}
-
-      {(history.data?.history.length ?? 0) > 0 && (
-        <div className="mt-4 max-h-44 shrink-0 overflow-auto border-t border-line pt-3 pr-1">
-          <SectionTitle title={t('md_history')} size="sm" />
-          <div className="space-y-1.5 text-xs">
-            {history.data!.history.map((h) => (
-              <div key={h.id} className="flex items-center gap-2 text-ink-3">
-                <Badge tone={STATUS_TONE[h.status] ?? 'neutral'} className="w-24 justify-center">
-                  {t(`md_status_${h.status}`)}
-                </Badge>
-                <span className="min-w-0 flex-1 truncate" title={h.path}>
-                  {h.filename}
-                </span>
-                {h.errormsg && (
-                  <span className="shrink-0 truncate text-danger" title={h.errormsg}>
-                    {h.errormsg}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
         </div>
       )}
     </div>

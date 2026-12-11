@@ -11,7 +11,7 @@ import Duplicates from './pages/Duplicates'
 import Rename from './pages/Rename'
 import Metadata from './pages/Metadata'
 import Tasks from './pages/Tasks'
-import Statistics from './pages/Statistics'
+import History from './pages/History'
 import Settings from './pages/Settings'
 import StashStatus from './pages/StashStatus'
 
@@ -53,7 +53,8 @@ export default function App() {
         <Route path="/rename" element={<Rename />} />
         <Route path="/metadata" element={<Metadata />} />
         <Route path="/tasks" element={<Tasks />} />
-        <Route path="/statistics" element={<Statistics />} />
+        <Route path="/history" element={<History />} />
+        <Route path="/statistics" element={<Navigate to="/" replace />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/stash" element={<StashStatus />} />
         <Route path="*" element={<Navigate to="/" replace />} />

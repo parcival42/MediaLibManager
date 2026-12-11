@@ -41,7 +41,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import config, db, paths
+from .. import config, db, events, paths
 from ..dedup import links as dedup_links
 from ..metadata import strip
 from ..rename import engine as rename_engine
@@ -270,7 +270,7 @@ def _maybe_trigger_auto_rename() -> bool:
 
     def run(ctx):
         try:
-            return rename_engine.apply_renames(ids, ctx)
+            return rename_engine.apply_renames(ids, ctx, events.ORIGIN_AUTO)
         finally:
             # Also on failure/cancel: a file that fails here would otherwise
             # re-trigger the task on every idle cycle.
@@ -352,7 +352,7 @@ def _maybe_trigger_auto_strip() -> bool:
     if not ids:
         return False
     task_id = runner.create_task("metadata_strip", {"count": len(ids), "auto": True})
-    runner.enqueue(task_id, lambda ctx: strip.apply_strip(ids, ctx))
+    runner.enqueue(task_id, lambda ctx: strip.apply_strip(ids, ctx, events.ORIGIN_AUTO))
     _auto_strip_task_id = task_id
     return True
 

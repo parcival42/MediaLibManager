@@ -21,7 +21,7 @@ import time
 
 import imagehash
 
-from .. import db, paths, stash
+from .. import db, events, paths, stash
 from ..dedup.bktree import hamming, parse_hash
 from ..enrich import tools
 
@@ -151,7 +151,7 @@ def _check_integrity(path: str, duration: float, before_fmt: dict, baseline_hash
     return duration_check, phash_check
 
 
-def _record_history(con, path: str, duration_check: str, phash_check: str,
+def _record_history(con, fid: int, origin: str, path: str, duration_check: str, phash_check: str,
                      backup_path: str | None, status: str, errormsg: str | None) -> None:
     con.execute(
         "INSERT INTO metadata_history(path, modified_at, duration_check, phash_check, "
@@ -159,10 +159,15 @@ def _record_history(con, path: str, duration_check: str, phash_check: str,
         (path, time.strftime("%Y-%m-%dT%H:%M:%S"), duration_check, phash_check,
          backup_path, status, errormsg),
     )
+    if status == "ok":
+        events.record(con, events.STRIPPED, fid, path, origin=origin)
+    else:
+        events.record(con, events.STRIP_FAILED, fid, path, origin=origin,
+                      reason=status, detail=errormsg)
     con.commit()
 
 
-def apply_strip(file_ids: list[int], ctx) -> dict:
+def apply_strip(file_ids: list[int], ctx, origin: str = events.ORIGIN_MANUAL) -> dict:
     """Strip Title/Comment from the given files, verifying integrity before
     committing to it. A single file's failure is recorded and the batch
     continues -- it must not abort the rest of the selection."""
@@ -195,7 +200,7 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
             except ValueError:
                 errors += 1
                 ctx.log(f"SKIP (outside media root): {path}")
-                _record_history(con, path, "skipped", "skipped", None, "error", "outside media root")
+                _record_history(con, fid, origin, path, "skipped", "skipped", None, "error", "outside media root")
                 continue
 
             try:
@@ -203,7 +208,7 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
             except tools.ToolError as exc:
                 errors += 1
                 ctx.log(f"ERROR probing {os.path.basename(path)}: {exc}")
-                _record_history(con, path, "skipped", "skipped", None, "error", f"probe failed: {exc}")
+                _record_history(con, fid, origin, path, "skipped", "skipped", None, "error", f"probe failed: {exc}")
                 continue
 
             try:
@@ -211,7 +216,7 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
             except tools.ToolError as exc:
                 errors += 1
                 ctx.log(f"ERROR stripping {os.path.basename(path)}: {exc}")
-                _record_history(con, path, "skipped", "skipped", None, "error", f"strip failed: {exc}")
+                _record_history(con, fid, origin, path, "skipped", "skipped", None, "error", f"strip failed: {exc}")
                 continue
 
             # Everything between the strip and the decision is guarded: any
@@ -261,7 +266,7 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
                 ctx.log(f"FAILED {os.path.basename(path)}: {duration_check} / {phash_check}")
 
             _record_history(
-                con, path, duration_check, phash_check,
+                con, fid, origin, path, duration_check, phash_check,
                 None if ok else backup_path,
                 "ok" if ok else "failed",
                 None if ok else f"{duration_check}; {phash_check}",
@@ -275,16 +280,12 @@ def apply_strip(file_ids: list[int], ctx) -> dict:
         stash.notify_changed(changed_paths, ctx.log)
 
 
-def history(limit: int = 200) -> list[dict]:
+def candidate_count() -> int:
+    """Number of current strip candidates (same eligibility as ``candidates()``)."""
     con = db.connect()
-    rows = con.execute(
-        "SELECT id, path, modified_at, duration_check, phash_check, status, errormsg "
-        "FROM metadata_history ORDER BY id DESC LIMIT ?", (limit,)
-    ).fetchall()
-    con.close()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["filename"] = os.path.basename(d["path"]) if d["path"] else ""
-        out.append(d)
-    return out
+    try:
+        return con.execute(
+            f"SELECT COUNT(*) FROM files WHERE {' AND '.join(_BASE_CANDIDATE_CONDITIONS)}"
+        ).fetchone()[0]
+    finally:
+        con.close()

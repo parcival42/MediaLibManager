@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SVGProps } from 'react'
 import { useInfiniteQuery, useMutation } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
@@ -46,6 +47,9 @@ export default function Library() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<FileItem | null>(null)
   const [missingOnly, setMissingOnly] = useState(false)
+  // The overview links here with ?status=error to list enrichment errors.
+  const [searchParams] = useSearchParams()
+  const [errorsOnly, setErrorsOnly] = useState(searchParams.get('status') === 'error')
 
   useEffect(() => {
     const id = setTimeout(() => setSearch(q), 300)
@@ -53,13 +57,14 @@ export default function Library() {
   }, [q])
 
   const list = useInfiniteQuery({
-    queryKey: ['library', type, search, missingOnly],
+    queryKey: ['library', type, search, missingOnly, errorsOnly],
     initialPageParam: 0,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: String(PAGE) })
       if (type) params.set('type', type)
       if (search) params.set('q', search)
       if (missingOnly) params.set('missing', 'true')
+      if (errorsOnly) params.set('status', 'error')
       return api<Page>(`/api/library?${params}`)
     },
     getNextPageParam: (last) => {
@@ -147,6 +152,9 @@ export default function Library() {
         <Toggle pressed={missingOnly} onChange={setMissingOnly} tone="warn">
           <IconAlert width={15} height={15} />
           {t('lib_missing_toggle')}
+        </Toggle>
+        <Toggle pressed={errorsOnly} onChange={setErrorsOnly} tone="warn">
+          {t('lib_errors_toggle')}
         </Toggle>
         <div className="relative ml-auto">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3">

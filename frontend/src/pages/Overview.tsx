@@ -1,68 +1,274 @@
+/**
+ * Overview — the central check page after dropping files into the library.
+ *
+ * Answers three questions with numbers only (never file lists): what is
+ * running now, what is still pending, and what happened in the selected
+ * period. Every "happened" count opens the History page with a matching
+ * filter; pending counts link to where that work can be inspected.
+ */
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
-import { buttonClass, Card, PageHeader } from '../components/ui'
-import { IconDup, IconImage, IconMeta, IconRename } from '../components/icons'
-import type { SVGProps } from 'react'
+import { formatSize } from '../utils'
+import { Card, LoadingPane, PageHeader, ProgressBar, SectionTitle, Segmented } from '../components/ui'
+import { IconArrowRight } from '../components/icons'
 
-interface Page {
-  total: number
+export type Period = '24h' | '7d' | '30d'
+
+interface OverviewData {
+  library: {
+    total: number
+    total_bytes: number
+    by_type: Record<string, { count: number; bytes: number }>
+  }
+  lifetime: { stripped: number; deleted_files: number; freed_bytes: number }
+  pending: {
+    enrichment: number
+    enrichment_errors: number
+    rename: number
+    strip: number
+    dedup: number
+  }
+  events: Record<string, number>
+  rename_skipped_by_reason: Record<string, number>
 }
 
-const TILES: {
-  to: string
-  key: string
-  descKey: string
-  icon: (p: SVGProps<SVGSVGElement>) => JSX.Element
-}[] = [
-  { to: '/library', key: 'nav_library', descKey: 'ov_library_desc', icon: IconImage },
-  { to: '/duplicates', key: 'nav_duplicates', descKey: 'ov_dup_desc', icon: IconDup },
-  { to: '/rename', key: 'nav_rename', descKey: 'ov_rename_desc', icon: IconRename },
-  { to: '/metadata', key: 'nav_metadata', descKey: 'ov_meta_desc', icon: IconMeta },
-]
+interface EnrichStatus {
+  pending: number
+  percent: number
+  paused: boolean
+  active: boolean
+}
+
+interface Task {
+  id: string
+  type: string
+  status: string
+  progress: number
+  params?: Record<string, unknown>
+}
+
+const ACTIVE_TASK = new Set(['queued', 'running'])
+const TYPES = ['video', 'image', 'audio', 'other']
 
 export default function Overview() {
   const { t } = useI18n()
-  const { data } = useQuery({
-    queryKey: ['library', 'count'],
-    queryFn: () => api<Page>('/api/library?limit=1'),
+  const [period, setPeriod] = useState<Period>('24h')
+
+  const { data } = useQuery<OverviewData>({
+    queryKey: ['overview', period],
+    queryFn: () => api<OverviewData>(`/api/overview?period=${period}`),
+    refetchInterval: 15000,
   })
 
   return (
-    <div>
-      <PageHeader title={t('nav_overview')} subtitle={t('ov_subtitle')} />
+    <div className="flex h-full flex-col">
+      <PageHeader
+        title={t('nav_overview')}
+        subtitle={data ? <LibraryLine data={data} /> : undefined}
+        actions={
+          <Segmented<Period>
+            value={period}
+            onChange={setPeriod}
+            options={[
+              { value: '24h', label: t('period_24h') },
+              { value: '7d', label: t('period_7d') },
+              { value: '30d', label: t('period_30d') },
+            ]}
+          />
+        }
+      />
 
-      <Card className="mb-6 flex flex-wrap items-end justify-between gap-4 px-6 py-6 sm:px-8">
-        <div>
-          <div className="font-head text-6xl font-bold leading-none tabular-nums text-ink-1">
-            {data ? data.total.toLocaleString() : '—'}
+      {!data ? (
+        <LoadingPane />
+      ) : (
+        <div className="min-h-0 flex-1 space-y-5 overflow-auto pr-1">
+          <RunningCard />
+
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+            <section>
+              <SectionTitle title={t('ov_pending_title')} description={t('ov_pending_desc')} />
+              <Card className="divide-y divide-line">
+                <CountRow label={t('ov_pending_enrichment')} value={data.pending.enrichment} />
+                <CountRow
+                  label={t('ov_pending_enrich_errors')}
+                  value={data.pending.enrichment_errors}
+                  to="/library?status=error"
+                  tone={data.pending.enrichment_errors ? 'danger' : undefined}
+                />
+                <CountRow label={t('ov_pending_strip')} value={data.pending.strip} to="/metadata" />
+                <CountRow label={t('ov_pending_rename')} value={data.pending.rename} />
+                <CountRow label={t('ov_pending_dedup')} value={data.pending.dedup} />
+              </Card>
+            </section>
+
+            <section>
+              <SectionTitle title={t('ov_happened_title')} description={t(`ov_happened_desc_${period}`)} />
+              <Card className="divide-y divide-line">
+                <CountRow label={t('event_new')} value={data.events.new ?? 0} to={historyLink('new', period)} />
+                <CountRow
+                  label={t('event_stripped')}
+                  value={data.events.stripped ?? 0}
+                  to={historyLink('stripped', period)}
+                />
+                <CountRow
+                  label={t('event_strip_failed')}
+                  value={data.events.strip_failed ?? 0}
+                  to={historyLink('strip_failed', period)}
+                  tone={data.events.strip_failed ? 'warn' : undefined}
+                />
+                <CountRow
+                  label={t('event_renamed')}
+                  value={data.events.renamed ?? 0}
+                  to={historyLink('renamed', period)}
+                />
+                <CountRow
+                  label={t('event_rename_skipped')}
+                  value={(data.rename_skipped_by_reason.no_rule ?? 0) + (data.rename_skipped_by_reason.error ?? 0)}
+                  to={historyLink('rename_skipped', period)}
+                  tone={data.rename_skipped_by_reason.error ? 'warn' : undefined}
+                  hint={<SkippedHint byReason={data.rename_skipped_by_reason} />}
+                />
+              </Card>
+            </section>
           </div>
-          <p className="mt-2 text-sm text-ink-3">{t('files_indexed')}</p>
         </div>
-        <Link to="/statistics" className={buttonClass('subtle', 'sm')}>
-          {t('ov_files_link')}
+      )}
+    </div>
+  )
+}
+
+export function historyLink(event: string, period: Period, extra: Record<string, string> = {}) {
+  const params = new URLSearchParams({ event, period, ...extra })
+  return `/history?${params}`
+}
+
+/** Library totals plus the lifetime totals, as one compact subtitle line. */
+function LibraryLine({ data }: { data: OverviewData }) {
+  const { t } = useI18n()
+  const parts = TYPES.filter((ty) => data.library.by_type[ty]?.count).map(
+    (ty) => `${t(`type_${ty}`)} ${data.library.by_type[ty].count.toLocaleString()}`,
+  )
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span>
+        <span className="font-semibold tabular-nums text-ink-1">{data.library.total.toLocaleString()}</span>{' '}
+        {t('files_indexed')} · {formatSize(data.library.total_bytes)}
+        {parts.length > 0 && <> · {parts.join(' · ')}</>}
+      </span>
+      <span className="text-xs">
+        {t('ov_lifetime')}: {data.lifetime.stripped.toLocaleString()} {t('ov_lifetime_stripped')} ·{' '}
+        {data.lifetime.deleted_files.toLocaleString()} {t('ov_lifetime_deleted')} ·{' '}
+        {formatSize(data.lifetime.freed_bytes)} {t('ov_lifetime_freed')}
+      </span>
+    </span>
+  )
+}
+
+/** "Not renamed" splits into reasons; "unchanged" (name already fits the
+ * rule) is not a problem and is only shown as a side note. */
+function SkippedHint({ byReason }: { byReason: Record<string, number> }) {
+  const { t } = useI18n()
+  const parts = ['no_rule', 'error', 'unchanged']
+    .filter((r) => byReason[r])
+    .map((r) => `${t(`reason_${r}`)} ${byReason[r].toLocaleString()}`)
+  return parts.length ? <>{parts.join(' · ')}</> : null
+}
+
+function CountRow({
+  label,
+  value,
+  to,
+  tone,
+  hint,
+}: {
+  label: ReactNode
+  value: number
+  to?: string
+  tone?: 'warn' | 'danger'
+  hint?: ReactNode
+}) {
+  const valueClass =
+    tone === 'danger' ? 'text-danger' : tone === 'warn' ? 'text-warn' : value ? 'text-ink-1' : 'text-ink-3'
+  const body = (
+    <>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-ink-2">{label}</span>
+        {hint && <span className="mt-0.5 block text-xs text-ink-3">{hint}</span>}
+      </span>
+      <span className={`font-head text-xl font-semibold tabular-nums ${valueClass}`}>{value.toLocaleString()}</span>
+      <span className={`w-4 ${to ? 'text-ink-3' : ''}`}>{to && <IconArrowRight width={16} height={16} />}</span>
+    </>
+  )
+  const cls = 'flex items-center gap-3 px-4 py-3'
+  return to ? (
+    <Link to={to} className={`${cls} transition hover:bg-surface-3`}>
+      {body}
+    </Link>
+  ) : (
+    <div className={cls}>{body}</div>
+  )
+}
+
+/** One compact line: enrichment progress and the current task, if any. */
+function RunningCard() {
+  const { t } = useI18n()
+  const { data: enrich } = useQuery<EnrichStatus>({
+    queryKey: ['enrichment', 'status'],
+    queryFn: () => api<EnrichStatus>('/api/enrichment/status'),
+    refetchInterval: (query) => (query.state.data?.pending ? 2000 : 15000),
+  })
+  // Same key and source as the top nav's task chip.
+  const { data: tasks } = useQuery<Task[]>({
+    queryKey: ['tasks'],
+    queryFn: () => api<Task[]>('/api/tasks'),
+    refetchInterval: (query) => (query.state.data?.some((x) => ACTIVE_TASK.has(x.status)) ? 2000 : 8000),
+  })
+  const running = tasks?.find((x) => x.status === 'running')
+  const queued = tasks?.filter((x) => x.status === 'queued').length ?? 0
+  const enrichBusy = !!enrich?.pending
+
+  return (
+    <section>
+      <SectionTitle title={t('ov_running_title')} />
+      <Card className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
+        <div className="flex min-w-[220px] flex-1 items-center gap-3">
+          <span className="shrink-0 text-sm text-ink-2">{t('enrichment')}</span>
+          {enrich && enrichBusy ? (
+            <>
+              <ProgressBar percent={enrich.percent} tone={enrich.paused ? 'warn' : 'accent'} className="flex-1" />
+              {enrich.paused && <span className="shrink-0 text-xs text-warn">{t('enrich_paused')}</span>}
+            </>
+          ) : (
+            <span className="text-sm text-ink-3">{t('ov_idle')}</span>
+          )}
+        </div>
+        <div className="flex min-w-[220px] flex-1 items-center gap-3">
+          <span className="shrink-0 text-sm text-ink-2">{t('nav_tasks')}</span>
+          {running ? (
+            <>
+              <span className="truncate text-sm text-ink-1">
+                {t(`task_type_${running.type}`)}
+                {running.params?.auto ? ` (${t('origin_auto')})` : ''}
+              </span>
+              <ProgressBar percent={running.progress} className="flex-1" />
+            </>
+          ) : (
+            <span className="text-sm text-ink-3">{t('ov_idle')}</span>
+          )}
+          {queued > 0 && (
+            <span className="shrink-0 text-xs text-ink-3">
+              +{queued} {t('ov_queued')}
+            </span>
+          )}
+        </div>
+        <Link to="/tasks" className="ml-auto flex items-center gap-1 text-xs text-ink-3 transition hover:text-ink-1">
+          {t('ov_to_tasks')}
+          <IconArrowRight width={14} height={14} />
         </Link>
       </Card>
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {TILES.map((tile) => {
-          const Icon = tile.icon
-          return (
-            <Link
-              key={tile.to}
-              to={tile.to}
-              className="group flex flex-col rounded-2xl border border-line bg-surface-2 p-5 transition hover:border-surface-4 hover:bg-surface-3"
-            >
-              <span className="grid h-10 w-10 place-items-center rounded-xl border border-line bg-bg/50 text-accent transition group-hover:border-accent/40">
-                <Icon width={20} height={20} />
-              </span>
-              <h2 className="mt-4 font-head text-base font-semibold">{t(tile.key)}</h2>
-              <p className="mt-1.5 flex-1 text-[13px] leading-relaxed text-ink-3">{t(tile.descKey)}</p>
-            </Link>
-          )
-        })}
-      </div>
-    </div>
+    </section>
   )
 }

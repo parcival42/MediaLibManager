@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import auth, db, paths, stash
+from .. import auth, db, events, paths, stash
 from ..rename import engine as rename_engine
 from ..tasks import runner
 
@@ -177,6 +177,8 @@ def _rename_single(file_id: int, new_name: str, ctx) -> dict:
 
         try:
             con.execute("UPDATE files SET path = ? WHERE id = ?", (str(new_path), file_id))
+            events.record(con, events.RENAMED, file_id, str(new_path),
+                          origin=events.ORIGIN_SINGLE, old_path=str(old_path))
             con.commit()
         except sqlite3.Error as exc:
             con.rollback()

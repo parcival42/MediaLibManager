@@ -3,18 +3,16 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import { Badge, Button, Card, Checkbox, Field, Input, PageHeader, SectionTitle, Segmented, Textarea, Toggle } from '../components/ui'
-import RenameRulesEditor from '../components/RenameRulesEditor'
 import MaintenancePanel from '../components/MaintenancePanel'
 import { stashFlagLabel } from './StashStatus'
 
 type Settings = Record<string, string | number | boolean | number[] | string[] | Record<string, boolean>>
-type SectionKey = 'library' | 'duplicates' | 'rename' | 'metadata' | 'stash' | 'maintenance'
+type SectionKey = 'automation' | 'library' | 'duplicates' | 'stash' | 'maintenance'
 
 const SECTIONS: { key: SectionKey; labelKey: string }[] = [
+  { key: 'automation', labelKey: 'settings_automation_title' },
   { key: 'library', labelKey: 'nav_library' },
   { key: 'duplicates', labelKey: 'nav_duplicates' },
-  { key: 'rename', labelKey: 'nav_rename' },
-  { key: 'metadata', labelKey: 'nav_metadata' },
   { key: 'stash', labelKey: 'settings_stash_title' },
   { key: 'maintenance', labelKey: 'settings_maintenance_title' },
 ]
@@ -25,6 +23,7 @@ const LIBRARY_FIELDS: { key: string; labelKey: string }[] = [
   { key: 'media_root', labelKey: 'settings_field_media_root' },
   { key: 'worker_count', labelKey: 'settings_field_worker_count' },
   { key: 'task_history_retention_days', labelKey: 'settings_field_task_retention' },
+  { key: 'file_event_retention_days', labelKey: 'settings_field_event_retention' },
   { key: 'enrich_settle_seconds', labelKey: 'settings_field_enrich_settle' },
 ]
 
@@ -105,7 +104,7 @@ function ScheduleFields({ form, setForm }: { form: Settings; setForm: (f: Settin
   }
 
   return (
-    <div className="flex flex-col gap-4 border-t border-line pt-5">
+    <div className="flex flex-col gap-4">
       <SectionTitle title={t('settings_schedule_title')} size="sm" className="!mb-0" />
       <Checkbox
         checked={enabled}
@@ -339,6 +338,48 @@ function AutoDedupFields({ form, setForm }: { form: Settings; setForm: (f: Setti
   )
 }
 
+/** One step of the automation chain: number, title, then its settings. */
+function AutomationStep({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-4 border-t border-line pt-5 first:border-t-0 first:pt-0">
+      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-line bg-bg/50 text-xs font-semibold tabular-nums text-accent">
+        {n}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <h3 className="pt-1 text-sm font-semibold text-ink-1">{title}</h3>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+/** The whole pipeline (scan -> enrichment -> strip -> rename -> dedup) in
+ * its processing order, with the switches of each step. */
+function AutomationFields({ form, setForm }: { form: Settings; setForm: (f: Settings) => void }) {
+  const { t } = useI18n()
+  return (
+    <div className="flex flex-col gap-5">
+      <p className="text-sm text-ink-3">{t('settings_automation_desc')}</p>
+      <AutomationStep n={1} title={t('settings_automation_scan')}>
+        <ScheduleFields form={form} setForm={setForm} />
+        <DirWatchFields form={form} setForm={setForm} />
+      </AutomationStep>
+      <AutomationStep n={2} title={t('enrichment')}>
+        <p className="text-xs text-ink-3">{t('settings_automation_enrich_hint')}</p>
+      </AutomationStep>
+      <AutomationStep n={3} title={t('nav_metadata')}>
+        <AutoStripFields form={form} setForm={setForm} />
+      </AutomationStep>
+      <AutomationStep n={4} title={t('nav_rename')}>
+        <AutoRenameFields form={form} setForm={setForm} />
+      </AutomationStep>
+      <AutomationStep n={5} title={t('nav_duplicates')}>
+        <AutoDedupFields form={form} setForm={setForm} />
+      </AutomationStep>
+    </div>
+  )
+}
+
 function StashFields({ form, setForm }: { form: Settings; setForm: (f: Settings) => void }) {
   const { t } = useI18n()
   const [testing, setTesting] = useState(false)
@@ -472,7 +513,7 @@ function FieldSection({
 export default function SettingsPage() {
   const { t } = useI18n()
   const { data } = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/api/settings') })
-  const [section, setSection] = useState<SectionKey>('library')
+  const [section, setSection] = useState<SectionKey>('automation')
   const [form, setForm] = useState<Settings>({})
   const [saved, setSaved] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -569,6 +610,11 @@ export default function SettingsPage() {
         </nav>
 
         <div className="min-h-0 flex-1 overflow-auto">
+          {section === 'automation' && (
+            <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>
+              <AutomationFields form={form} setForm={setForm} />
+            </FieldSection>
+          )}
           {section === 'library' && (
             <FieldSection
               fields={LIBRARY_FIELDS}
@@ -579,8 +625,6 @@ export default function SettingsPage() {
               saved={saved}
               error={saveError}
             >
-              <ScheduleFields form={form} setForm={setForm} />
-              <DirWatchFields form={form} setForm={setForm} />
               <ExcludeFields form={form} setForm={setForm} />
             </FieldSection>
           )}
@@ -593,22 +637,7 @@ export default function SettingsPage() {
               busy={busy}
               saved={saved}
               error={saveError}
-            >
-              <AutoDedupFields form={form} setForm={setForm} />
-            </FieldSection>
-          )}
-          {section === 'rename' && (
-            <div className="flex flex-col gap-4">
-              <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>
-                <AutoRenameFields form={form} setForm={setForm} />
-              </FieldSection>
-              <RenameRulesEditor />
-            </div>
-          )}
-          {section === 'metadata' && (
-            <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>
-              <AutoStripFields form={form} setForm={setForm} />
-            </FieldSection>
+            />
           )}
           {section === 'stash' && (
             <FieldSection fields={[]} form={form} setForm={setForm} onSave={save} busy={busy} saved={saved} error={saveError}>

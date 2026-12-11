@@ -4,7 +4,7 @@
  * assignments are configuration, edited here; the Rename page itself is only
  * preview + apply.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
@@ -411,7 +411,7 @@ function RuleForm({
 // Main component
 // ---------------------------------------------------------------------------
 
-export default function RenameRulesEditor() {
+export default function RenameRulesEditor({ focusRuleId = null }: { focusRuleId?: number | null }) {
   const { t } = useI18n()
   const qc = useQueryClient()
   const [editingRule, setEditingRule] = useState<Rule | null>(null)
@@ -424,6 +424,20 @@ export default function RenameRulesEditor() {
     queryFn: () => api('/api/rename/strip-filters'),
   })
   const rules = useQuery<Rule[]>({ queryKey: ['rename-rules'], queryFn: () => api('/api/rename/rules') })
+
+  // Opened from the history page with a rule id: open that rule for editing
+  // and scroll it into view, once per id.
+  const focusedRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusRuleId == null || focusedRef.current === focusRuleId || !rules.data) return
+    const rule = rules.data.find((r) => r.id === focusRuleId)
+    if (!rule) return
+    focusedRef.current = focusRuleId
+    setEditingRule(rule)
+    requestAnimationFrame(() =>
+      document.getElementById(`rule-${focusRuleId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+    )
+  }, [focusRuleId, rules.data])
   const assignments = useQuery<Assignment[]>({
     queryKey: ['rename-assignments'],
     queryFn: () => api('/api/rename/assignments'),
@@ -563,13 +577,14 @@ export default function RenameRulesEditor() {
         <div className="space-y-3">
           {(rules.data ?? []).map((r) =>
             editingRule?.id === r.id ? (
-              <RuleForm
-                key={r.id}
-                rule={editingRule}
-                onSave={(d) => saveRule.mutate(d)}
-                onCancel={() => setEditingRule(null)}
-                stripFilters={stripFilters}
-              />
+              <div key={r.id} id={`rule-${r.id}`}>
+                <RuleForm
+                  rule={editingRule}
+                  onSave={(d) => saveRule.mutate(d)}
+                  onCancel={() => setEditingRule(null)}
+                  stripFilters={stripFilters}
+                />
+              </div>
             ) : (
               <Card key={r.id} className="flex flex-wrap items-center gap-3 p-3.5">
                 <div className="min-w-0 flex-1">

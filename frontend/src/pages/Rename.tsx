@@ -20,6 +20,8 @@ import ScopePicker from '../components/ScopePicker'
 import { TaskProgressPanel, useTaskPolling } from '../components/TaskProgress'
 import { previewResultKey, usePreviewTask } from '../components/usePreviewTask'
 import QuickRename from '../components/QuickRename'
+import RenameRulesEditor from '../components/RenameRulesEditor'
+import { useSearchParams } from 'react-router-dom'
 
 interface RenameItem {
   file_id: number
@@ -53,22 +55,42 @@ interface ApplyResult {
 
 type FlatEntry = { kind: 'dir'; dir: string; items: RenameItem[] } | { kind: 'item'; item: RenameItem }
 
-type RenameTab = 'rules' | 'quick'
+type RenameTab = 'rules' | 'apply' | 'quick'
+
+const TABS: RenameTab[] = ['rules', 'apply', 'quick']
 
 export default function Rename() {
   const { t } = useI18n()
-  const [tab, setTab] = useState<RenameTab>('rules')
+  // Tab (and an optional rule to open) live in the URL: the history page
+  // links to ?tab=rules&rule=<id>.
+  const [params, setParams] = useSearchParams()
+  const raw = params.get('tab') as RenameTab | null
+  const tab: RenameTab = raw && TABS.includes(raw) ? raw : 'apply'
+  const focusRule = Number(params.get('rule')) || null
+  const setTab = (next: RenameTab) => setParams({ tab: next }, { replace: true })
+
   const tabs = (
     <Segmented<RenameTab>
       value={tab}
       onChange={setTab}
       options={[
         { value: 'rules', label: t('ren_tab_rules') },
+        { value: 'apply', label: t('ren_tab_apply') },
         { value: 'quick', label: t('ren_tab_quick') },
       ]}
     />
   )
-  return tab === 'rules' ? <RuleRename tabs={tabs} /> : <QuickRename tabs={tabs} />
+  if (tab === 'rules') {
+    return (
+      <div className="flex h-full flex-col">
+        <PageHeader title={t('nav_rename')} subtitle={t('ren_rules_tab_subtitle')} actions={tabs} />
+        <div className="min-h-0 flex-1 overflow-auto pr-1">
+          <RenameRulesEditor focusRuleId={focusRule} />
+        </div>
+      </div>
+    )
+  }
+  return tab === 'apply' ? <RuleRename tabs={tabs} /> : <QuickRename tabs={tabs} />
 }
 
 function RuleRename({ tabs }: { tabs: ReactNode }) {

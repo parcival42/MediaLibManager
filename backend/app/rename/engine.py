@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict, defaultdict
 from pathlib import Path
 
-from .. import db, stash
+from .. import db, events, stash
 from . import rules
 
 # Guards both caches below: the worker thread writes them while a preview
@@ -354,7 +354,7 @@ def simulate_collisions(candidates: list[dict], taken_by_dir: dict[str, set[str]
     return renames
 
 
-def apply_batch(rows: list[dict], compute_target, ctx) -> dict:
+def apply_batch(rows: list[dict], compute_target, ctx, origin: str, rule_of=None) -> dict:
     """Rename ``rows`` (dicts with ``id``, ``path``, ``present``) in path
     order, each to ``compute_target(row)`` (``None`` = skip).
 
@@ -362,6 +362,12 @@ def apply_batch(rows: list[dict], compute_target, ctx) -> dict:
     the batch continues. Changed directories are handed to the Stash
     integration, also after a cancellation (files renamed before it still
     changed).
+
+    Every present file gets a ``file_events`` row (``renamed`` or
+    ``rename_skipped`` with its reason). ``rule_of(row)`` -- called after
+    ``compute_target(row)`` -- returns the ``(rule_id, rule_name)`` used for
+    that row, or ``None``; without it no rule is recorded and a ``None``
+    target counts as "unchanged" instead of "no rule".
     """
     ordered = sorted(rows, key=lambda r: r["path"])
     total = len(ordered)
@@ -372,11 +378,27 @@ def apply_batch(rows: list[dict], compute_target, ctx) -> dict:
     try:
         for i, row in enumerate(ordered, start=1):
             ctx.raise_if_cancelled()
-            target = compute_target(row) if row["present"] else None
+            if not row["present"]:
+                skipped += 1
+                ctx.progress(100 * i / total)
+                continue
+            target = compute_target(row)
+            rule = rule_of(row) if rule_of else None
+            meta = {
+                "origin": origin,
+                "rule_id": rule[0] if rule else None,
+                "rule_name": rule[1] if rule else None,
+            }
             if target is None or target == os.path.basename(row["path"]):
                 skipped += 1
+                no_rule = target is None and rule_of is not None
+                events.record(
+                    con, events.RENAME_SKIPPED, row["id"], row["path"], **meta,
+                    reason=events.REASON_NO_RULE if no_rule else events.REASON_UNCHANGED,
+                )
+                con.commit()
             else:
-                outcome = rename_one(con, row["id"], row["path"], target, ctx)
+                outcome = rename_one(con, row["id"], row["path"], target, ctx, meta)
                 if outcome == "renamed":
                     renamed += 1
                     renamed_ids.append(row["id"])
@@ -392,7 +414,7 @@ def apply_batch(rows: list[dict], compute_target, ctx) -> dict:
         stash.notify_changed(changed_paths, ctx.log)
 
 
-def apply_renames(file_ids: list[int], ctx) -> dict:
+def apply_renames(file_ids: list[int], ctx, origin: str = events.ORIGIN_RULES) -> dict:
     """Rename the given files on disk and update their DB paths.
 
     Recomputes the target name at apply time (never trusts a client-supplied
@@ -431,13 +453,20 @@ def apply_renames(file_ids: list[int], ctx) -> dict:
     finally:
         con.close()
 
+    matched: dict[int, dict] = {}
+
     def compute_target(f: dict) -> str | None:
         match = _best_assignment(assignments, f["path"])
         if not match:
             return None
+        matched[f["id"]] = match
         return rules.build_target_name(match, match["assign_dir"], f, filters_by_id)
 
-    result = apply_batch(rows, compute_target, ctx)
+    def rule_of(f: dict) -> tuple[int, str] | None:
+        match = matched.get(f["id"])
+        return (match["rule_id"], match["rule_name"]) if match else None
+
+    result = apply_batch(rows, compute_target, ctx, origin, rule_of)
     result["skipped"] += len(file_ids) - len(rows)  # ids no longer in the DB
     return result
 
@@ -449,7 +478,7 @@ def is_valid_filename(name: str) -> bool:
     return bool(name) and name not in (".", "..") and not any(c in name for c in FORBIDDEN_NAME_CHARS)
 
 
-def rename_one(con, fid: int, path: str, target: str, ctx) -> str:
+def rename_one(con, fid: int, path: str, target: str, ctx, meta: dict) -> str:
     """Rename one file to ``target`` on disk and update its DB path.
 
     Collisions are resolved against both the filesystem and the DB
@@ -457,17 +486,26 @@ def rename_one(con, fid: int, path: str, target: str, ctx) -> str:
     own current name. A DB failure rolls the disk rename back so disk and DB
     never disagree. Returns ``"renamed"``, ``"skipped"`` (resolved name equals
     the current one) or ``"error"`` (logged to ``ctx``).
+
+    Records the matching ``file_events`` row; ``meta`` carries its
+    ``origin`` / ``rule_id`` / ``rule_name``.
     """
     old_path = Path(path)
     directory = old_path.parent
     current_name = old_path.name
 
+    def fail(message: str) -> str:
+        ctx.log(f"ERROR renaming {current_name}: {message}")
+        events.record(con, events.RENAME_SKIPPED, fid, path, **meta,
+                      reason=events.REASON_ERROR, detail=message)
+        con.commit()
+        return "error"
+
     # A target must be a plain name in the same directory: "/" (from a rule
     # literal, separator or replace filter) would move the file into another
     # directory, ".." even out of the media root.
     if not is_valid_filename(target):
-        ctx.log(f"ERROR renaming {current_name}: invalid target name {target!r}")
-        return "error"
+        return fail(f"invalid target name {target!r}")
 
     def taken(name: str) -> bool:
         if name == current_name:
@@ -481,23 +519,28 @@ def rename_one(con, fid: int, path: str, target: str, ctx) -> str:
 
     final_name = rules.next_free_name(target, taken)
     if final_name == current_name:
+        events.record(con, events.RENAME_SKIPPED, fid, path, **meta,
+                      reason=events.REASON_UNCHANGED)
+        con.commit()
         return "skipped"
 
     new_path = directory / final_name
     try:
         old_path.rename(new_path)
     except OSError as exc:
-        ctx.log(f"ERROR renaming {current_name}: {exc}")
-        return "error"
+        return fail(str(exc))
 
     try:
         con.execute("UPDATE files SET path = ? WHERE id = ?", (str(new_path), fid))
+        events.record(
+            con, events.RENAMED, fid, str(new_path), **meta, old_path=path,
+            detail=f"suffix added (target {target})" if final_name != target else None,
+        )
         con.commit()
     except sqlite3.Error as exc:
         con.rollback()
         new_path.rename(old_path)  # keep disk and DB from disagreeing
-        ctx.log(f"ERROR renaming {current_name}: {exc}")
-        return "error"
+        return fail(str(exc))
 
     ctx.log(f"{current_name} -> {final_name}")
     return "renamed"

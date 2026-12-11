@@ -24,7 +24,7 @@ import time
 import uuid
 from collections import deque
 
-from .. import config, db
+from .. import config, db, events
 
 log = logging.getLogger(__name__)
 
@@ -264,6 +264,8 @@ def _prune_history() -> None:
     )
     con.commit()
     con.close()
+    # The per-file history shares this sweep (own retention setting).
+    events.prune()
 
 
 def _run_one(task_id: str, fn) -> None:
