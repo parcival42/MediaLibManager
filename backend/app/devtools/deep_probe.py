@@ -46,6 +46,8 @@ DRIFT_DELTAS = (0.5, 1.0, 2.5, 5.0)
 MIN_VOTES = 3                # votes (smoothed) an offset needs to be verified
 MIN_VOTES_SHORT = 2          # floor for videos with only a handful of hashes
 MAX_OFFSETS = 3              # distinct offsets verified per pair
+SELF_MIN_DURATION = 30 * 60  # sources at least this long get a self control
+SELF_SEGMENT_MAX = 20 * 60   # segment length of the self control (capped at 1/4)
 ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "300", "-an"]
 
 Frames = list[tuple[float, int]]   # (seconds from start, 64-bit pHash)
@@ -304,6 +306,11 @@ def make_clip(src: str, dst: str, length: float) -> None:
          "-map", "0:v:0", "-c", "copy", "-an", dst])
 
 
+def make_segment(src: str, dst: str, start: float, length: float) -> None:
+    run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", src,
+         "-t", f"{length:.3f}", "-map", "0:v:0", "-c", "copy", "-an", dst])
+
+
 def make_reencode(base: str, dst: str) -> None:
     run(["ffmpeg", "-v", "error", "-y", "-i", base, "-vf", "scale=-2:480", *ENCODE, dst])
 
@@ -346,6 +353,10 @@ def main() -> int:
     p.add_argument("--cut-len", type=float, default=0.15, help="fraction of the clip")
     p.add_argument("--skip-full", action="store_true",
                    help="skip the full-file extraction timing (reads every source completely)")
+    p.add_argument("--self-gap", type=float, default=60,
+                   help="gap (s) between the two adjacent segments of the self control")
+    p.add_argument("--self-only", action="store_true",
+                   help="only run the self controls (no variants, no cross-source control)")
     p.add_argument("--keep", action="store_true", help="keep the temporary files")
     args = p.parse_args()
 
@@ -370,6 +381,31 @@ def main() -> int:
                 frames, _ = stage1_hashes(path, d, args.spacing)
                 cache[path] = (path, d, frames)
             return cache[path]
+
+        # Self control: two non-overlapping segments of the same long video
+        # share setting, lighting and people but are different content -- the
+        # hardest negative available without a second, similar-looking video.
+        for i, (src, dur) in enumerate(zip(args.sources, durs)):
+            if dur < SELF_MIN_DURATION:
+                continue
+            seg = min(SELF_SEGMENT_MAX, dur / 4)
+            print(f"\npreparing self control of source {i} ({seg / 60:.1f} min segments)…",
+                  flush=True)
+            pairs = [
+                ("first vs last part", dur * 0.1, dur * 0.9 - seg),
+                (f"adjacent parts, ~{args.self_gap:.0f}s gap",
+                 dur * 0.4, dur * 0.4 + seg + args.self_gap),
+            ]
+            for k, (label, start_a, start_b) in enumerate(pairs):
+                seg_a = os.path.join(work, f"s{i}_self{k}_a.mkv")
+                seg_b = os.path.join(work, f"s{i}_self{k}_b.mkv")
+                make_segment(src, seg_a, start_a, seg)
+                make_segment(src, seg_b, start_b, seg)
+                report_pair(f"self control, source {i}: {label} "
+                            f"({start_a / 60:.0f} min vs {start_b / 60:.0f} min)",
+                            load(seg_a), load(seg_b), None, args)
+        if args.self_only:
+            return 0
 
         bases = []
         for i, (src, dur) in enumerate(zip(args.sources, durs)):
