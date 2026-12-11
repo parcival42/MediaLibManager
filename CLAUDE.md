@@ -2,6 +2,13 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Git
+
+- **No co-author trailer** — never add `Co-Authored-By` (or similar) lines to commit messages.
+- **Commit and push only on explicit request** — never commit or push on your own initiative.
+- **No reminders about pending commits/pushes** — don't point out that changes have not
+  been committed or pushed yet.
+
 ## Conventions
 
 1. **Code is English only** — comments, identifiers, function/method names, docstrings.
