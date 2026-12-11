@@ -43,8 +43,9 @@ SPARSE_KF_SECONDS = 15.0     # fewer keyframes than one per this -> seek fallbac
 VERIFY_FPS = 5               # frame rate of the stage-2 search window
 DRIFT_FPS = 4
 DRIFT_DELTAS = (0.5, 1.0, 2.5, 5.0)
-MIN_VOTES = 3                # an offset bin needs this many hits to be verified
-MAX_OFFSETS = 3              # offset bins verified per pair
+MIN_VOTES = 3                # votes (smoothed) an offset needs to be verified
+MIN_VOTES_SHORT = 2          # floor for videos with only a handful of hashes
+MAX_OFFSETS = 3              # distinct offsets verified per pair
 ENCODE = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "300", "-an"]
 
 Frames = list[tuple[float, int]]   # (seconds from start, 64-bit pHash)
@@ -223,6 +224,27 @@ def vote(a: Frames, b: Frames, threshold: int, spacing: float) -> Counter:
     return bins
 
 
+def pick_offsets(bins: Counter, spacing: float, window: float,
+                 min_votes: int) -> list[tuple[float, int]]:
+    """Distinct offsets worth verifying.
+
+    Votes of a true offset spread over neighbouring bins (frames do not sit on
+    a common grid), so each bin is scored with its two neighbours. Picked
+    offsets suppress every bin the stage-2 search window already covers, so
+    the next pick is a genuinely different offset (e.g. the second segment of
+    a cut) instead of a neighbour of the first.
+    """
+    smoothed = {o: sum(bins.get(o + k * spacing, 0) for k in (-1, 0, 1)) for o in bins}
+    radius = window + spacing
+    picked: list[tuple[float, int]] = []
+    for o, c in sorted(smoothed.items(), key=lambda x: -x[1]):
+        if c < min_votes or len(picked) >= MAX_OFFSETS:
+            break
+        if all(abs(o - p) > radius for p, _ in picked):
+            picked.append((o, c))
+    return picked
+
+
 def verify(a_path: str, a_dur: float, b_path: str, b_dur: float,
            offsets: list[float], positions: int, window: float) -> list:
     results = []
@@ -256,10 +278,16 @@ def report_pair(label: str, a: tuple, b: tuple, expected: list[float] | None, ar
             near = sum(bins.get(round(e / args.spacing) * args.spacing + k * args.spacing, 0)
                        for k in (-1, 0, 1))
             print(f"  expected offset {e:+.1f}s: {near} votes (+-1 bin)")
-    offsets = [o for o, c in top if c >= MIN_VOTES][:MAX_OFFSETS]
-    if not offsets:
-        print("  stage 2: skipped, no offset bin with enough votes")
+    # Short videos have only a few hashes; a fixed vote floor would reject
+    # them outright, so it scales down to MIN_VOTES_SHORT.
+    min_votes = min(MIN_VOTES, max(MIN_VOTES_SHORT, min(len(a_frames), len(b_frames)) // 2))
+    picked = pick_offsets(bins, args.spacing, args.verify_window, min_votes)
+    if not picked:
+        print(f"  stage 2: skipped, no offset with {min_votes}+ votes")
         return
+    print("  offsets picked (smoothed votes): "
+          + ", ".join(f"{o:+.0f}s:{c}" for o, c in picked))
+    offsets = [o for o, _ in picked]
     res = verify(a_path, a_dur, b_path, b_dur, offsets, args.verify_positions, args.verify_window)
     matched = [r for r in res if r[1] is not None and r[1][0] <= args.verify_threshold]
     print(f"  stage 2: {len(matched)}/{len(res)} positions within distance "
@@ -286,16 +314,20 @@ def make_cut(base: str, dst: str, cut_from: float, cut_to: float) -> None:
     run(["ffmpeg", "-v", "error", "-y", "-i", base, "-vf", vf, *ENCODE, dst])
 
 
-def make_intro(base: str, donor: str, donor_dur: float, dst: str, intro: float) -> None:
+def make_intro(base: str, donor: str, donor_dur: float, dst: str, intro: float) -> float:
+    """Prepend ``intro`` seconds of ``donor``; returns the actual intro length,
+    which is shorter when the donor itself is shorter."""
     w, h = frame_size(base)
     H = 480
     W = int(round(H * w / h / 2)) * 2
     start = donor_dur * 0.1 if donor_dur * 0.9 > intro else 0.0
+    intro = min(intro, donor_dur - start)
     fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
           f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[i];"
           f"[1:v]scale={W}:{H},setsar=1,fps=25[m];[i][m]concat=n=2:v=1:a=0[v]")
     run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{intro:.3f}",
          "-i", donor, "-i", base, "-filter_complex", fc, "-map", "[v]", *ENCODE, dst])
+    return intro
 
 
 # --- main -----------------------------------------------------------------------
@@ -303,7 +335,7 @@ def make_intro(base: str, donor: str, donor_dur: float, dst: str, intro: float) 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("sources", nargs="+", help="source videos (two or more recommended)")
-    p.add_argument("--minutes", type=float, default=10, help="clip length per source")
+    p.add_argument("--minutes", type=float, default=10, help="clip length per source, 0 = whole video")
     p.add_argument("--spacing", type=float, default=5, help="stage-1 hash spacing (s)")
     p.add_argument("--coarse-threshold", type=int, default=10)
     p.add_argument("--verify-threshold", type=int, default=8)
@@ -341,7 +373,7 @@ def main() -> int:
 
         bases = []
         for i, (src, dur) in enumerate(zip(args.sources, durs)):
-            length = min(dur, args.minutes * 60)
+            length = dur if args.minutes <= 0 else min(dur, args.minutes * 60)
             base = os.path.join(work, f"s{i}_base.mkv")
             print(f"\npreparing variants of source {i} ({length / 60:.1f} min clip)…", flush=True)
             make_clip(src, base, length)
@@ -362,9 +394,9 @@ def main() -> int:
             if len(args.sources) > 1:
                 j = (i + 1) % len(args.sources)
                 intro = os.path.join(work, f"s{i}_intro.mp4")
-                make_intro(base, args.sources[j], durs[j], intro, args.intro)
-                report_pair(f"source {i}: clip vs {args.intro:.0f}s intro from source {j}",
-                            load(base), load(intro), [args.intro], args)
+                intro_len = make_intro(base, args.sources[j], durs[j], intro, args.intro)
+                report_pair(f"source {i}: clip vs {intro_len:.0f}s intro from source {j}",
+                            load(base), load(intro), [intro_len], args)
 
         for i in range(len(bases)):
             for j in range(i + 1, len(bases)):
