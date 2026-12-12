@@ -1,10 +1,13 @@
 /**
- * Database maintenance. Two self-contained actions, each a serial task:
+ * Database maintenance. Self-contained actions, the first two serial tasks:
  *  - Cleanup: re-verify every `files` row against disk and remove rows whose
  *    file no longer exists.
  *  - Colour backfill: recompute the per-image `mean_saturation` from the stored
  *    thumbnail for images enriched before that column existed (so colour vs.
  *    black-and-white duplicates can be told apart). DB-only, no file access.
+ *  - Deep-hash backfill: not a task but a setting; the enrichment worker
+ *    computes missing deep-compare hashes while idle (see
+ *    maintenance/deep_backfill.py).
  * Embedded on the Settings page, mirroring RenameRulesEditor's role as a
  * self-contained settings-section component.
  */
@@ -12,7 +15,7 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
-import { Button, Card, SectionTitle } from './ui'
+import { Button, Card, Checkbox, SectionTitle } from './ui'
 import { useTaskPolling } from './TaskProgress'
 
 function Stat({ value, label, warn = false }: { value: string; label: string; warn?: boolean }) {
@@ -30,6 +33,7 @@ interface Stats {
   total: number
   marked_missing: number
   color_backfill_pending: number
+  deep_backfill_pending: number
 }
 
 interface CleanupResult {
@@ -49,9 +53,18 @@ interface IgnoreStats {
 
 export default function MaintenancePanel() {
   const { t } = useI18n()
+  const settings = useQuery<Record<string, unknown>>({
+    queryKey: ['settings'],
+    queryFn: () => api('/api/settings'),
+    refetchOnWindowFocus: false,
+  })
+  const deepBackfillEnabled = settings.data?.deep_backfill_enabled === true
   const stats = useQuery<Stats>({
     queryKey: ['maintenance-stats'],
     queryFn: () => api('/api/maintenance/stats'),
+    // Keep the deep-backfill counter moving while it runs.
+    refetchInterval: (q) =>
+      deepBackfillEnabled && (q.state.data?.deep_backfill_pending ?? 0) > 0 ? 15000 : false,
   })
 
   // Cleanup task.
@@ -93,6 +106,15 @@ export default function MaintenancePanel() {
   })
   const backfilling = backfillMut.isPending || (backfillTaskId !== null && !backfillTask.isError)
   const pending = stats.data?.color_backfill_pending ?? 0
+
+  // Deep-hash backfill: idle work of the enrichment worker, switched by a
+  // setting (no task -- it runs for hours and would block the queue).
+  const deepBackfillMut = useMutation({
+    mutationFn: (enabled: boolean) =>
+      api('/api/settings', { method: 'PUT', body: JSON.stringify({ deep_backfill_enabled: enabled }) }),
+    onSuccess: () => settings.refetch(),
+  })
+  const deepPending = stats.data?.deep_backfill_pending ?? 0
 
   // Ignored duplicate groups ("Ignore group" action in the duplicates view).
   const ignores = useQuery<IgnoreStats>({
@@ -157,6 +179,24 @@ export default function MaintenancePanel() {
             {backfillResult.failed > 0 ? ` · ${t('maint_color_failed')} ${backfillResult.failed.toLocaleString()}` : ''}
           </p>
         )}
+      </div>
+
+      <div className="mt-8 border-t border-line pt-6">
+        <SectionTitle size="sm" title={t('maint_deep_title')} description={t('maint_deep_subtitle')} className="!mb-4" />
+
+        <div className="flex items-center gap-4">
+          <Checkbox
+            checked={deepBackfillEnabled}
+            disabled={deepBackfillMut.isPending || !settings.data}
+            onChange={(v) => deepBackfillMut.mutate(v)}
+            label={t('maint_deep_enabled')}
+          />
+          <span className="text-sm text-ink-3">
+            {deepPending > 0
+              ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
+              : t('maint_deep_none')}
+          </span>
+        </div>
       </div>
 
       <div className="mt-8 border-t border-line pt-6">

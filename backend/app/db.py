@@ -65,6 +65,18 @@ CREATE INDEX IF NOT EXISTS idx_files_present_type    ON files(present, type, siz
 -- 2-column index would be redundant.
 CREATE INDEX IF NOT EXISTS idx_files_present_stage   ON files(present, enrich_status, enrich_stage, size);
 
+-- Deep-compare stage-1 hashes (see enrich/deep.py), one row per video.
+-- Kept out of `files` so its rows stay small (long videos reach tens of KB).
+-- `data` packs (uint32 ms, uint64 pHash) pairs; method 'failed' with empty
+-- data marks an extraction error so the backfill does not retry it. Cleared
+-- whenever the file's enrichment is reset (clear_deep_hashes).
+CREATE TABLE IF NOT EXISTS deep_hashes (
+    file_id     INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    method      TEXT NOT NULL,   -- dense / keyframes / seek / failed
+    data        BLOB NOT NULL,
+    computed_at REAL
+);
+
 -- Pairs of files the user has marked as "not duplicates". Stored as normalised
 -- (file_id_a < file_id_b) edges; deriving groups from duplicate_links skips
 -- these pairs. Survives every rebuild (independent of links and groups).
@@ -249,6 +261,16 @@ def under_dir(directory: str, column: str = "path") -> tuple[str, list]:
     base = directory.rstrip("/")
     prefix = base + "/"
     return f"({column} = ? OR substr({column}, 1, ?) = ?)", [base, len(prefix), prefix]
+
+
+def clear_deep_hashes(con: sqlite3.Connection, file_ids: list[int]) -> None:
+    """Drop the deep-compare hashes of files whose enrichment is reset; they
+    are recomputed in the MD5 stage. Part of the caller's transaction."""
+    for i in range(0, len(file_ids), 500):
+        chunk = file_ids[i:i + 500]
+        con.execute(
+            f"DELETE FROM deep_hashes WHERE file_id IN ({','.join('?' * len(chunk))})", chunk
+        )
 
 
 def connect() -> sqlite3.Connection:

@@ -101,6 +101,7 @@ def reenrich_file(file_id: int, _: str = Depends(auth.current_user)):
         "enriched_at = NULL WHERE id = ?",
         (file_id,),
     )
+    db.clear_deep_hashes(con, [file_id])
     con.commit()
     con.close()
     if cur.rowcount == 0:

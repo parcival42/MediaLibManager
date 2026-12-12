@@ -223,6 +223,7 @@ def _scan_one_scope(scope: Path, log, check_cancelled, mark_walk_done) -> dict:
                 (classify(os.path.basename(p)), st.st_size, st.st_mtime,
                  st.st_dev, st.st_ino, now, r["id"]),
             )
+            db.clear_deep_hashes(con, [r["id"]])
             # Re-checked for duplicates once its enrichment completes again.
             unlink_ids.append(r["id"])
             n_changed += 1

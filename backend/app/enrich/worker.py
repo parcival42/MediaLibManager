@@ -6,7 +6,8 @@ one enrichment stage. Stages, in cost order:
 
     0 -> 1  metadata   (ffprobe / image header, exiftool Title-Comment flag)
     1 -> 2  pHash       (image pHash + thumbnail, video frame pHashes)
-    2 -> 3  MD5         (full-file read, done last)
+    2 -> 3  MD5         (full-file read, done last; videos also get their
+                         deep-compare hashes here, see ``deep``)
 
 Ordering by ``enrich_stage ASC`` makes stage 0 finish for the whole library
 before stage 1 begins, so features that only need metadata (rename) become
@@ -43,11 +44,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import config, db, events, paths
 from ..dedup import links as dedup_links
+from ..maintenance import deep_backfill
 from ..metadata import strip
 from ..rename import engine as rename_engine
 from ..scan import inventory
 from ..tasks import runner
-from . import images, tools, videos
+from . import deep, images, tools, videos
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +66,7 @@ ERROR_MAX = 500    # truncate stored error messages
 _thread: threading.Thread | None = None
 _stop = threading.Event()
 _current_file: str | None = None
+_backfilling = False  # a deep-hash backfill batch is running (idle work)
 
 # Auto chain state (process-local, reset in start()): the id of the last task
 # each step enqueued. See ``_maybe_trigger_followups``.
@@ -118,8 +121,18 @@ def _do_stage(row) -> tuple[int, dict]:
         if ftype == "video":
             return 2, videos.video_frames_thumb(path, row["duration"])
         return 2, {}
-    # stage 2 -> 3: MD5 for every type
-    return 3, {"md5": tools.md5sum(path)}
+    # stage 2 -> 3: MD5 for every type. Videos also get their deep-compare
+    # hashes here: both read the whole file, so they belong in the last,
+    # expensive stage, and reading back-to-back may hit the page cache.
+    cols: dict = {}
+    if ftype == "video":
+        cols[_DEEP_KEY] = deep.compute(path, row["duration"], row["size"])
+    cols["md5"] = tools.md5sum(path)
+    return 3, cols
+
+
+# Key in the stage result carrying the deep_hashes row; not a files column.
+_DEEP_KEY = "_deep_hashes"
 
 
 def _process_one(row) -> None:
@@ -144,8 +157,10 @@ def _process_one_leased(row) -> None:
     _current_file = os.path.relpath(row["path"], str(paths.media_root()))
     src_stage = row["enrich_stage"]
     succeeded = False
+    deep_row = None
     try:
         new_stage, cols = _do_stage(row)
+        deep_row = cols.pop(_DEEP_KEY, None)
         cols["enrich_stage"] = new_stage
         cols["error"] = None
         if new_stage >= 3:
@@ -168,6 +183,8 @@ def _process_one_leased(row) -> None:
             (*cols.values(), row["id"], row["path"], src_stage),
         )
         written = cur.rowcount > 0
+        if written and deep_row is not None:
+            deep.store(con, row["id"], *deep_row)
         # A fully enriched file enters the auto chain (strip -> rename ->
         # dedup), in the same transaction as its final enrichment write.
         # Failed files never get here.
@@ -357,6 +374,48 @@ def _maybe_trigger_auto_strip() -> bool:
     return True
 
 
+def _backfill_one(row) -> None:
+    """Deep-hash backfill of one video under the enrichment lease, like an
+    enrichment step (see ``_process_one``)."""
+    global _current_file
+    if not runner.try_begin_enrich():
+        return
+    try:
+        _current_file = os.path.relpath(row["path"], str(paths.media_root()))
+        deep_backfill.process(row)
+    except Exception:  # noqa: BLE001 - e.g. "database is locked"; retried next round
+        log.exception("deep hash backfill failed for file id %s", row["id"])
+    finally:
+        runner.end_enrich()
+
+
+def _run_deep_backfill(worker_count: int) -> bool:
+    """Idle work: backfill one batch of deep-compare hashes (see
+    ``maintenance/deep_backfill``). Only runs once the auto chain has nothing
+    to enqueue; returns True if it processed anything. A batch is one file per
+    thread, so a task or newly found files take over after one file each."""
+    global _backfilling
+    if not deep_backfill.enabled() or runner.any_task_active():
+        return False
+    # A follow-up task just enqueued is not "active" until the runner picks it
+    # up; starting a batch now would make it wait for the whole batch.
+    if any(_in_flight(t) for t in (_auto_strip_task_id, _auto_rename_task_id, _dedup_task_id)):
+        return False
+    batch = deep_backfill.claim_batch(worker_count)
+    if not batch:
+        return False
+    _backfilling = True
+    try:
+        if worker_count == 1:
+            _backfill_one(batch[0])
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                list(pool.map(_backfill_one, batch))
+    finally:
+        _backfilling = False
+    return True
+
+
 def _loop() -> None:
     global _current_file
     while not _stop.is_set():
@@ -372,6 +431,8 @@ def _loop() -> None:
             if not batch:
                 _current_file = None
                 _maybe_trigger_followups()
+                if _run_deep_backfill(worker_count):
+                    continue
                 _stop.wait(IDLE_SLEEP)
                 continue
 
@@ -452,6 +513,7 @@ def retry_file(file_id: int) -> str:
             (inventory.classify(os.path.basename(path)), st.st_size, st.st_mtime,
              st.st_dev, st.st_ino, time.time(), file_id),
         )
+        db.clear_deep_hashes(con, [file_id])
         con.commit()
         db.bump_files_generation()
         return "queued"
@@ -527,6 +589,7 @@ def status() -> dict:
         "paused": paused,
         "active": pending > 0,
         "current_file": None if paused else _current_file,
+        "deep_backfill_active": _backfilling and not paused,
         "frontier_stage": frontier_stage,
         "phase_done": phase_done if frontier_stage is not None else None,
         "phase_total": phase_total if frontier_stage is not None else None,

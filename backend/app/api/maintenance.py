@@ -7,7 +7,7 @@ rather than reusing the inventory scan's ``present`` flag).
 from fastapi import APIRouter, Depends
 
 from .. import auth
-from ..maintenance import backfill, cleanup
+from ..maintenance import backfill, cleanup, deep_backfill
 from ..tasks import runner
 
 router = APIRouter(prefix="/api/maintenance")
@@ -15,7 +15,11 @@ router = APIRouter(prefix="/api/maintenance")
 
 @router.get("/stats")
 def maintenance_stats(_: str = Depends(auth.current_user)):
-    return {**cleanup.stats(), "color_backfill_pending": backfill.pending_count()}
+    return {
+        **cleanup.stats(),
+        "color_backfill_pending": backfill.pending_count(),
+        "deep_backfill_pending": deep_backfill.pending_count(),
+    }
 
 
 @router.post("/cleanup")

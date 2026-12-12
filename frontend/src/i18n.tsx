@@ -537,6 +537,15 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   maint_color_filled: { de: 'Berechnet:', en: 'Filled:' },
   maint_color_failed: { de: 'Fehlgeschlagen:', en: 'Failed:' },
 
+  maint_deep_title: { de: 'Deep-Hashes nachberechnen', en: 'Backfill deep hashes' },
+  maint_deep_subtitle: {
+    de: 'Berechnet die Hashes für den Deep-Vergleich bei Videos, die vor Einführung dieser Funktion verarbeitet wurden. Liest jedes betroffene Video vollständig, bei großen Bibliotheken viele Stunden. Läuft nur, wenn die Anreicherung nichts zu tun hat und kein Task aktiv ist, und setzt nach Ausschalten oder Neustart an derselben Stelle fort.',
+    en: 'Computes the deep-compare hashes for videos processed before this feature existed. Reads every affected video completely, many hours on large libraries. Runs only while enrichment is idle and no task is active, and resumes where it left off after switching off or a restart.',
+  },
+  maint_deep_enabled: { de: 'Im Leerlauf nachberechnen', en: 'Backfill while idle' },
+  maint_deep_pending: { de: 'Videos ohne Deep-Hashes', en: 'videos without deep hashes' },
+  maint_deep_none: { de: 'Alle Videos haben Deep-Hashes.', en: 'All videos have deep hashes.' },
+
   maint_ignores_title: { de: 'Ignorierte Gruppen', en: 'Ignored groups' },
   maint_ignores_subtitle: {
     de: 'Gruppen, die du über „Gruppe ignorieren" als keine Duplikate markiert hast. Sie bleiben bei jedem Suchlauf ausgeblendet. Der Reset löscht die gesamte Ignorier-Liste — die Gruppen erscheinen beim nächsten Suchlauf wieder.',

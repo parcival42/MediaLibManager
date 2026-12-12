@@ -57,6 +57,9 @@ DEFAULTS = {
     "file_event_retention_days":   90,  # file_events rows (overview / history) older than this get pruned
     # --- Enrichment ---
     "enrich_settle_seconds": 120,  # skip a freshly-changed file until its recorded mtime is this old
+    # Compute missing deep-compare hashes for already enriched videos as idle
+    # work of the enrichment worker (reads every such video completely).
+    "deep_backfill_enabled": False,
     # --- Duplicate detection (comparison-time only; changing these just needs a
     #     fresh duplicate scan, never re-enrichment) ---
     "phash_threshold":       8,      # Hamming distance for image pHash
