@@ -15,18 +15,21 @@ router = APIRouter(prefix="/api/maintenance")
 
 @router.get("/stats")
 def maintenance_stats(_: str = Depends(auth.current_user)):
-    return {
-        **cleanup.stats(),
-        "color_backfill_pending": backfill.pending_count(),
-        **_deep_backfill_stats(),
-    }
+    return {**cleanup.stats(), "color_backfill_pending": backfill.pending_count()}
 
 
-def _deep_backfill_stats() -> dict:
+@router.get("/deep-backfill")
+def deep_backfill_stats(_: str = Depends(auth.current_user)):
+    """Counts of the deep-hash backfill. Separate from ``/stats`` so a slow
+    count there can never hide this one. Index-only, cached (see
+    ``deep_backfill.progress``)."""
     prog = deep_backfill.progress(wait=True)
     return {
-        "deep_backfill_pending": prog["pending"] if prog else None,
-        "deep_backfill_failed": prog["failed"] if prog else None,
+        "enabled": deep_backfill.enabled(),
+        "total": prog["total"],
+        "done": prog["done"],
+        "pending": prog["pending"],
+        "failed": prog["failed"],
     }
 
 

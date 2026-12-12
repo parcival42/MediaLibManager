@@ -318,6 +318,11 @@ def _migrate(con: sqlite3.Connection) -> None:
     for name, decl in _ADDED_FILE_COLUMNS.items():
         if name not in existing:
             con.execute(f"ALTER TABLE files ADD COLUMN {name} {decl}")
+    # Created here, not in SCHEMA: mean_saturation only exists after the loop
+    # above on older databases. Lets the colour backfill count find images
+    # without a colour value from the index alone; only those (few) rows are
+    # read to check their thumbnail.
+    con.execute("CREATE INDEX IF NOT EXISTS idx_files_type_saturation ON files(type, mean_saturation)")
 
     existing_grp = {row["name"] for row in con.execute("PRAGMA table_info(duplicate_groups)")}
     for name, decl in _ADDED_DUP_GROUP_COLUMNS.items():

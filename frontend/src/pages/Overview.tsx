@@ -40,6 +40,13 @@ interface EnrichStatus {
   percent: number
   paused: boolean
   active: boolean
+  deep_backfill?: {
+    enabled: boolean
+    active: boolean
+    total?: number | null
+    done?: number | null
+    pending?: number | null
+  }
 }
 
 interface Task {
@@ -218,7 +225,8 @@ function RunningCard() {
   const { data: enrich } = useQuery<EnrichStatus>({
     queryKey: ['enrichment', 'status'],
     queryFn: () => api<EnrichStatus>('/api/enrichment/status'),
-    refetchInterval: (query) => (query.state.data?.pending ? 2000 : 15000),
+    refetchInterval: (query) =>
+      query.state.data?.pending || query.state.data?.deep_backfill?.active ? 2000 : 15000,
   })
   // Same key and source as the top nav's task chip.
   const { data: tasks } = useQuery<Task[]>({
@@ -229,6 +237,9 @@ function RunningCard() {
   const running = tasks?.find((x) => x.status === 'running')
   const queued = tasks?.filter((x) => x.status === 'queued').length ?? 0
   const enrichBusy = !!enrich?.pending
+  // Deep-hash backfill: idle work of the same worker, shown once enrichment is done.
+  const deep = enrich?.deep_backfill
+  const deepShown = !enrichBusy && !!deep?.enabled && (deep.active || (deep.pending ?? 0) > 0)
 
   return (
     <section>
@@ -240,6 +251,19 @@ function RunningCard() {
             <>
               <ProgressBar percent={enrich.percent} tone={enrich.paused ? 'warn' : 'accent'} className="flex-1" />
               {enrich.paused && <span className="shrink-0 text-xs text-warn">{t('enrich_paused')}</span>}
+            </>
+          ) : deep && deepShown ? (
+            <>
+              <ProgressBar
+                percent={deep.total ? (100 * (deep.done ?? 0)) / deep.total : 0}
+                tone={deep.active ? 'accent' : 'muted'}
+                className="flex-1"
+              />
+              <span className="shrink-0 text-xs text-ink-3">
+                {t('ov_deep_backfill')}
+                {deep.pending != null && ` · ${deep.pending.toLocaleString()} ${t('ov_deep_left')}`}
+                {!deep.active && ` · ${t('ov_deep_waiting')}`}
+              </span>
             </>
           ) : (
             <span className="text-sm text-ink-3">{t('ov_idle')}</span>

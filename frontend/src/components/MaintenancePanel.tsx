@@ -33,8 +33,14 @@ interface Stats {
   total: number
   marked_missing: number
   color_backfill_pending: number
-  deep_backfill_pending: number | null
-  deep_backfill_failed: number | null
+}
+
+interface DeepBackfillStats {
+  enabled: boolean
+  total: number
+  done: number
+  pending: number
+  failed: number
 }
 
 interface CleanupResult {
@@ -63,9 +69,14 @@ export default function MaintenancePanel() {
   const stats = useQuery<Stats>({
     queryKey: ['maintenance-stats'],
     queryFn: () => api('/api/maintenance/stats'),
-    // Keep the deep-backfill counter moving while it runs.
+  })
+  // Own endpoint, so a slow /stats count can never hide it.
+  const deepStats = useQuery<DeepBackfillStats>({
+    queryKey: ['maintenance-deep-backfill'],
+    queryFn: () => api('/api/maintenance/deep-backfill'),
+    // Keep the counter moving while the backfill runs.
     refetchInterval: (q) =>
-      deepBackfillEnabled && q.state.data?.deep_backfill_pending !== 0 ? 15000 : false,
+      deepBackfillEnabled && (q.state.data?.pending ?? 1) > 0 ? 15000 : false,
   })
 
   // Cleanup task.
@@ -121,6 +132,7 @@ export default function MaintenancePanel() {
       settings.refetch()
       // The task page and the top bar show the backfill from this status.
       qc.invalidateQueries({ queryKey: ['enrichment', 'status'] })
+      deepStats.refetch()
     },
   })
   // The "saved" confirmation fades after a few seconds.
@@ -129,9 +141,6 @@ export default function MaintenancePanel() {
     const timer = window.setTimeout(() => setDeepSaved(false), 3000)
     return () => window.clearTimeout(timer)
   }, [deepSaved])
-  // null = not counted yet (the backend never makes a request wait for it).
-  const deepPending = stats.data?.deep_backfill_pending ?? null
-  const deepFailed = stats.data?.deep_backfill_failed ?? 0
 
   // Ignored duplicate groups ("Ignore group" action in the duplicates view).
   const ignores = useQuery<IgnoreStats>({
@@ -214,16 +223,26 @@ export default function MaintenancePanel() {
             <span className="text-sm text-danger">{(deepBackfillMut.error as Error).message}</span>
           )}
         </div>
-        {deepPending !== null && (
-          <p className="mt-3 text-sm text-ink-3">
-            {deepPending > 0
-              ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
-              : t('maint_deep_none')}
-            {deepFailed > 0 && (
-              <span className="text-warn"> · {deepFailed.toLocaleString()} {t('maint_deep_failed')}</span>
-            )}
-          </p>
-        )}
+        <p className="mt-3 text-sm text-ink-3">
+          {deepStats.data ? (
+            <>
+              {deepStats.data.pending > 0
+                ? `${deepStats.data.pending.toLocaleString()} ${t('maint_deep_pending')}`
+                : t('maint_deep_none')}
+              {deepStats.data.failed > 0 && (
+                <span className="text-warn">
+                  {' '}· {deepStats.data.failed.toLocaleString()} {t('maint_deep_failed')}
+                </span>
+              )}
+            </>
+          ) : deepStats.isError ? (
+            <span className="text-danger">
+              {t('maint_deep_count_error')}: {(deepStats.error as Error).message}
+            </span>
+          ) : (
+            t('maint_deep_counting')
+          )}
+        </p>
       </div>
 
       <div className="mt-8 border-t border-line pt-6">
