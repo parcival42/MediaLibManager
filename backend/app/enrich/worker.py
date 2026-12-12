@@ -66,7 +66,6 @@ ERROR_MAX = 500    # truncate stored error messages
 _thread: threading.Thread | None = None
 _stop = threading.Event()
 _current_file: str | None = None
-_backfilling = False  # a deep-hash backfill batch is running (idle work)
 
 # Auto chain state (process-local, reset in start()): the id of the last task
 # each step enqueued. See ``_maybe_trigger_followups``.
@@ -84,6 +83,15 @@ SAMPLES_MAX = 100
 MIN_SAMPLES = 8
 _stage_samples: list[deque] = [deque(maxlen=SAMPLES_MAX) for _ in range(3)]
 _samples_lock = threading.Lock()
+
+# Deep-hash backfill (idle work, see _run_deep_backfill): batch flag, end of
+# the last batch, files being read right now and (finished_at, size) samples
+# for its ETA. Several worker threads touch the set and the samples.
+_backfilling = False
+_backfill_last_end = 0.0
+_backfill_files: set[str] = set()
+_backfill_samples: deque = deque(maxlen=SAMPLES_MAX)
+_backfill_lock = threading.Lock()
 
 
 def _phase_rate(stage: int) -> float | None:
@@ -377,16 +385,55 @@ def _maybe_trigger_auto_strip() -> bool:
 def _backfill_one(row) -> None:
     """Deep-hash backfill of one video under the enrichment lease, like an
     enrichment step (see ``_process_one``)."""
-    global _current_file
     if not runner.try_begin_enrich():
         return
+    rel = os.path.relpath(row["path"], str(paths.media_root()))
+    with _backfill_lock:
+        _backfill_files.add(rel)
     try:
-        _current_file = os.path.relpath(row["path"], str(paths.media_root()))
-        deep_backfill.process(row)
+        if deep_backfill.process(row):
+            with _backfill_lock:
+                _backfill_samples.append((time.time(), row["size"] or 0))
     except Exception:  # noqa: BLE001 - e.g. "database is locked"; retried next round
         log.exception("deep hash backfill failed for file id %s", row["id"])
     finally:
+        with _backfill_lock:
+            _backfill_files.discard(rel)
         runner.end_enrich()
+
+
+def _backfill_rate() -> float | None:
+    """Recent backfill throughput in bytes/sec (see ``_phase_rate``)."""
+    with _backfill_lock:
+        samples = list(_backfill_samples)
+    if len(samples) < MIN_SAMPLES:
+        return None
+    window = samples[-1][0] - samples[0][0]
+    done_bytes = sum(sz for _, sz in samples[1:])
+    return done_bytes / window if window > 0 and done_bytes > 0 else None
+
+
+def _backfill_status(paused: bool) -> dict:
+    """Status block of the deep-hash backfill for ``status()``. The counts
+    are only computed while it is switched on (they walk every video row)."""
+    if not deep_backfill.enabled():
+        return {"enabled": False, "active": False}
+    # Batches follow each other with a short claim query in between; a grace
+    # period keeps the indicator from flickering off in that gap.
+    active = not paused and (_backfilling or time.time() - _backfill_last_end < 5)
+    prog = deep_backfill.progress()
+    rate = _backfill_rate() if active else None
+    with _backfill_lock:
+        files = sorted(_backfill_files)
+    return {
+        "enabled": True,
+        "active": active,
+        "total": prog["total"],
+        "done": prog["done"],
+        "pending": prog["pending"],
+        "current_files": files if active else [],
+        "eta_seconds": round(prog["pending_bytes"] / rate) if rate else None,
+    }
 
 
 def _run_deep_backfill(worker_count: int) -> bool:
@@ -394,7 +441,7 @@ def _run_deep_backfill(worker_count: int) -> bool:
     ``maintenance/deep_backfill``). Only runs once the auto chain has nothing
     to enqueue; returns True if it processed anything. A batch is one file per
     thread, so a task or newly found files take over after one file each."""
-    global _backfilling
+    global _backfilling, _backfill_last_end
     if not deep_backfill.enabled() or runner.any_task_active():
         return False
     # A follow-up task just enqueued is not "active" until the runner picks it
@@ -413,6 +460,7 @@ def _run_deep_backfill(worker_count: int) -> bool:
                 list(pool.map(_backfill_one, batch))
     finally:
         _backfilling = False
+        _backfill_last_end = time.time()
     return True
 
 
@@ -589,7 +637,7 @@ def status() -> dict:
         "paused": paused,
         "active": pending > 0,
         "current_file": None if paused else _current_file,
-        "deep_backfill_active": _backfilling and not paused,
+        "deep_backfill": _backfill_status(paused),
         "frontier_stage": frontier_stage,
         "phase_done": phase_done if frontier_stage is not None else None,
         "phase_total": phase_total if frontier_stage is not None else None,

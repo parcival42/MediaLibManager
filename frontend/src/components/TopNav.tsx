@@ -45,12 +45,16 @@ export default function TopNav({
   })
   const taskActive = tasks?.some((x) => ACTIVE_TASK.has(x.status)) ?? false
 
-  const { data: enrichStatus } = useQuery<{ active: boolean; paused: boolean }>({
+  type EnrichSummary = { active: boolean; paused: boolean; deep_backfill?: { active: boolean } }
+  const { data: enrichStatus } = useQuery<EnrichSummary>({
     queryKey: ['enrichment', 'status'],
-    queryFn: () => api<{ active: boolean; paused: boolean }>('/api/enrichment/status'),
-    refetchInterval: (query) => (query.state.data?.active ? 5000 : 15000),
+    queryFn: () => api<EnrichSummary>('/api/enrichment/status'),
+    refetchInterval: (query) =>
+      query.state.data?.active || query.state.data?.deep_backfill?.active ? 5000 : 15000,
   })
-  const enrichActive = (enrichStatus?.active && !enrichStatus?.paused) ?? false
+  // The deep-hash backfill is idle work of the same worker; it counts as activity too.
+  const enrichActive =
+    ((enrichStatus?.active || enrichStatus?.deep_backfill?.active) && !enrichStatus?.paused) ?? false
 
   // Buffered Stash scan request: the chip only exists while one is pending.
   // Shares the ['stash', 'status'] cache with the Stash status page.

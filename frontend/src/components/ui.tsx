@@ -308,6 +308,51 @@ export function Checkbox({
   )
 }
 
+/** On/off switch for a setting that takes effect immediately (no save button). */
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled,
+  title,
+  className = '',
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  label?: ReactNode
+  disabled?: boolean
+  title?: string
+  className?: string
+}) {
+  return (
+    <label
+      title={title}
+      className={`inline-flex w-fit cursor-pointer items-center gap-2.5 text-sm text-ink-2 ${
+        disabled ? 'cursor-default opacity-50' : ''
+      } ${className}`}
+    >
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label ? undefined : title}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+          checked ? 'border-accent bg-accent' : 'border-line bg-surface-3'
+        }`}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-[18px]' : 'translate-x-[2px]'
+          }`}
+        />
+      </button>
+      {label}
+    </label>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Status and feedback
 // ---------------------------------------------------------------------------

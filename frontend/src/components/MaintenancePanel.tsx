@@ -11,11 +11,11 @@
  * Embedded on the Settings page, mirroring RenameRulesEditor's role as a
  * self-contained settings-section component.
  */
-import { useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
-import { Button, Card, Checkbox, SectionTitle } from './ui'
+import { Button, Card, SectionTitle, Switch } from './ui'
 import { useTaskPolling } from './TaskProgress'
 
 function Stat({ value, label, warn = false }: { value: string; label: string; warn?: boolean }) {
@@ -109,11 +109,25 @@ export default function MaintenancePanel() {
 
   // Deep-hash backfill: idle work of the enrichment worker, switched by a
   // setting (no task -- it runs for hours and would block the queue).
+  const qc = useQueryClient()
+  const [deepSaved, setDeepSaved] = useState(false)
   const deepBackfillMut = useMutation({
     mutationFn: (enabled: boolean) =>
       api('/api/settings', { method: 'PUT', body: JSON.stringify({ deep_backfill_enabled: enabled }) }),
-    onSuccess: () => settings.refetch(),
+    onMutate: () => setDeepSaved(false),
+    onSuccess: () => {
+      setDeepSaved(true)
+      settings.refetch()
+      // The task page and the top bar show the backfill from this status.
+      qc.invalidateQueries({ queryKey: ['enrichment', 'status'] })
+    },
   })
+  // The "saved" confirmation fades after a few seconds.
+  useEffect(() => {
+    if (!deepSaved) return
+    const timer = window.setTimeout(() => setDeepSaved(false), 3000)
+    return () => window.clearTimeout(timer)
+  }, [deepSaved])
   const deepPending = stats.data?.deep_backfill_pending ?? 0
 
   // Ignored duplicate groups ("Ignore group" action in the duplicates view).
@@ -185,18 +199,23 @@ export default function MaintenancePanel() {
         <SectionTitle size="sm" title={t('maint_deep_title')} description={t('maint_deep_subtitle')} className="!mb-4" />
 
         <div className="flex items-center gap-4">
-          <Checkbox
+          <Switch
             checked={deepBackfillEnabled}
             disabled={deepBackfillMut.isPending || !settings.data}
             onChange={(v) => deepBackfillMut.mutate(v)}
-            label={t('maint_deep_enabled')}
+            label={deepBackfillEnabled ? t('maint_deep_on') : t('maint_deep_off')}
           />
-          <span className="text-sm text-ink-3">
-            {deepPending > 0
-              ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
-              : t('maint_deep_none')}
-          </span>
+          {deepBackfillMut.isPending && <span className="text-sm text-ink-3">{t('maint_deep_saving')}</span>}
+          {deepSaved && <span className="text-sm text-ok">{t('settings_saved')}</span>}
+          {deepBackfillMut.isError && (
+            <span className="text-sm text-danger">{(deepBackfillMut.error as Error).message}</span>
+          )}
         </div>
+        <p className="mt-3 text-sm text-ink-3">
+          {deepPending > 0
+            ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
+            : t('maint_deep_none')}
+        </p>
       </div>
 
       <div className="mt-8 border-t border-line pt-6">

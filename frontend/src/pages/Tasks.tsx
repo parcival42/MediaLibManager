@@ -50,6 +50,18 @@ interface EnrichStatus {
   phase_done: number | null
   phase_total: number | null
   eta_seconds: number | null
+  deep_backfill: DeepBackfillStatus
+}
+
+/** Deep-hash backfill, idle work of the same worker (only counted while on). */
+interface DeepBackfillStatus {
+  enabled: boolean
+  active: boolean
+  total?: number
+  done?: number
+  pending?: number
+  current_files?: string[]
+  eta_seconds?: number | null
 }
 
 interface ErrorFile {
@@ -200,7 +212,8 @@ function EnrichmentBlock() {
   const { data } = useQuery<EnrichStatus>({
     queryKey: ['enrichment', 'status'],
     queryFn: () => api<EnrichStatus>('/api/enrichment/status'),
-    refetchInterval: (query) => (query.state.data?.pending ? 2000 : 15000),
+    refetchInterval: (query) =>
+      query.state.data?.pending || query.state.data?.deep_backfill?.active ? 2000 : 15000,
   })
 
   const errors = useQuery<ErrorFile[]>({
@@ -229,6 +242,7 @@ function EnrichmentBlock() {
       : t('enrich_done')
 
   const barTone = data.paused ? 'warn' : data.pending ? 'accent' : 'muted'
+  const deep = data.deep_backfill
 
   return (
     <Card>
@@ -265,6 +279,41 @@ function EnrichmentBlock() {
           )}
         </div>
       </div>
+
+      {deep?.enabled && (deep.pending ?? 0) > 0 && (
+        <div className="flex items-center gap-3 border-t border-line px-4 py-3">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              deep.active ? 'animate-pulse bg-accent shadow-glow' : 'bg-accent/50'
+            }`}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline justify-between gap-4">
+              <span className="text-sm font-medium text-ink-1">
+                {deep.active ? t('deep_backfill_running') : t('deep_backfill_waiting')} ·{' '}
+                {(deep.pending ?? 0).toLocaleString()} {t('deep_backfill_videos_left')}
+              </span>
+              {deep.active && deep.eta_seconds != null && (
+                <span className="shrink-0 text-[11px] font-medium text-ink-2">
+                  {t('deep_backfill_eta')}: {formatDuration(deep.eta_seconds)}
+                </span>
+              )}
+            </div>
+            <ProgressBar
+              percent={deep.total ? (100 * (deep.done ?? 0)) / deep.total : 0}
+              tone={deep.active ? 'accent' : 'muted'}
+              className="mt-1.5"
+            />
+            {deep.active && (deep.current_files?.length ?? 0) > 0 && (
+              <div className="mt-1.5 text-[11px] text-ink-3">
+                {deep.current_files!.map((f) => (
+                  <div key={f} className="truncate font-mono">{f}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {data.error > 0 && (
         <button
