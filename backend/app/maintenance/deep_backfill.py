@@ -13,6 +13,11 @@ over within one batch.
 Switched on and off with the ``deep_backfill_enabled`` setting. Resumable by
 construction: a video counts as pending as long as it has no ``deep_hashes``
 row, and a row is written per file.
+
+Every query here runs while the backfill saturates the disks, so they must
+not touch the large ``files`` rows: counting and candidate pickup go through
+``idx_files_type_status`` and the small ``deep_hashes`` table only, and the
+full rows are read just for the few files of a batch.
 """
 import threading
 import time
@@ -21,70 +26,88 @@ from .. import config, db
 from ..enrich import deep
 
 # Fully enriched, present videos without a deep_hashes row. Videos still
-# pending get theirs in the MD5 stage; failed ones are skipped.
-_PENDING_WHERE = (
-    "f.present = 1 AND f.type = 'video' AND f.enrich_status = 'done' "
-    "AND NOT EXISTS (SELECT 1 FROM deep_hashes d WHERE d.file_id = f.id)"
+# pending get theirs in the MD5 stage; failed ones are skipped. The index is
+# forced: the planner could otherwise pick idx_files_present_stage and read
+# every row to check the type.
+_PENDING_FROM = (
+    "FROM files f INDEXED BY idx_files_type_status "
+    "WHERE f.type = 'video' AND f.enrich_status = 'done' AND f.present = 1"
 )
+_NO_HASHES = "NOT EXISTS (SELECT 1 FROM deep_hashes d WHERE d.file_id = f.id)"
 
 
 def enabled() -> bool:
     return bool(config.get("deep_backfill_enabled"))
 
 
-def pending_count() -> int:
-    con = db.connect()
-    try:
-        return con.execute(f"SELECT COUNT(*) AS c FROM files f WHERE {_PENDING_WHERE}").fetchone()["c"]
-    finally:
-        con.close()
-
-
-# progress() is polled every few seconds by the UI while the backfill runs; the
-# count walks every video row, so it is cached for this long.
+# progress() is polled every few seconds by the UI while the backfill runs.
+# Cached, and refreshed by one caller at a time: a request arriving during a
+# refresh gets the previous value instead of queueing behind it.
 _PROGRESS_TTL = 30.0
 _progress_cache: tuple[float, dict] | None = None
-_progress_lock = threading.Lock()
+_refresh_lock = threading.Lock()
 
 
-def progress() -> dict:
-    """``{total, done, pending, pending_bytes}`` over fully enriched, present
-    videos. Cached for ``_PROGRESS_TTL`` seconds."""
+def _count() -> dict:
+    con = db.connect()
+    try:
+        row = con.execute(
+            "SELECT COUNT(*) AS total, "
+            f"SUM(CASE WHEN {_NO_HASHES} THEN 1 ELSE 0 END) AS pending, "
+            f"SUM(CASE WHEN {_NO_HASHES} THEN f.size ELSE 0 END) AS pending_bytes "
+            f"{_PENDING_FROM}"
+        ).fetchone()
+        failed = con.execute(
+            "SELECT COUNT(*) AS c FROM deep_hashes WHERE method = ?", (deep.METHOD_FAILED,)
+        ).fetchone()["c"]
+    finally:
+        con.close()
+    total = row["total"] or 0
+    pending = row["pending"] or 0
+    return {
+        "total": total,
+        "done": total - pending,
+        "pending": pending,
+        "pending_bytes": row["pending_bytes"] or 0,
+        "failed": failed,
+    }
+
+
+def progress(wait: bool = False) -> dict | None:
+    """``{total, done, pending, pending_bytes, failed}`` over fully enriched,
+    present videos, cached for ``_PROGRESS_TTL`` seconds. ``None`` if no value
+    exists yet and another caller is computing it (unless ``wait``)."""
     global _progress_cache
-    with _progress_lock:
-        now = time.monotonic()
-        if _progress_cache and now - _progress_cache[0] < _PROGRESS_TTL:
-            return _progress_cache[1]
-        con = db.connect()
-        try:
-            row = con.execute(
-                "SELECT COUNT(*) AS total, "
-                "SUM(CASE WHEN d.file_id IS NULL THEN 1 ELSE 0 END) AS pending, "
-                "SUM(CASE WHEN d.file_id IS NULL THEN f.size ELSE 0 END) AS pending_bytes "
-                "FROM files f LEFT JOIN deep_hashes d ON d.file_id = f.id "
-                "WHERE f.present = 1 AND f.type = 'video' AND f.enrich_status = 'done'"
-            ).fetchone()
-        finally:
-            con.close()
-        total = row["total"] or 0
-        pending = row["pending"] or 0
-        result = {
-            "total": total,
-            "done": total - pending,
-            "pending": pending,
-            "pending_bytes": row["pending_bytes"] or 0,
-        }
-        _progress_cache = (now, result)
+    cached = _progress_cache
+    if cached and time.monotonic() - cached[0] < _PROGRESS_TTL:
+        return cached[1]
+    if not _refresh_lock.acquire(blocking=wait):
+        return cached[1] if cached else None
+    try:
+        result = _count()
+        _progress_cache = (time.monotonic(), result)
         return result
+    finally:
+        _refresh_lock.release()
+
+
+def invalidate_progress() -> None:
+    global _progress_cache
+    _progress_cache = None
 
 
 def claim_batch(limit: int) -> list:
     con = db.connect()
     try:
+        ids = [r["id"] for r in con.execute(
+            f"SELECT f.id {_PENDING_FROM} AND {_NO_HASHES} ORDER BY f.id LIMIT ?", (limit,)
+        ).fetchall()]
+        if not ids:
+            return []
         return con.execute(
-            f"SELECT f.id, f.path, f.size, f.mtime, f.duration FROM files f "
-            f"WHERE {_PENDING_WHERE} ORDER BY f.path ASC LIMIT ?",
-            (limit,),
+            "SELECT id, path, size, mtime, duration FROM files "
+            f"WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id",
+            ids,
         ).fetchall()
     finally:
         con.close()
@@ -99,13 +122,16 @@ def process(row) -> bool:
         # Only store if the row still describes the file that was read, and
         # never overwrite a row the MD5 stage wrote in the meantime.
         cur = con.execute(
-            "INSERT OR IGNORE INTO deep_hashes(file_id, method, data, computed_at) "
-            "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM files WHERE id = ? AND path = ? "
+            "INSERT OR IGNORE INTO deep_hashes(file_id, method, computed_at) "
+            "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM files WHERE id = ? AND path = ? "
             "AND size IS ? AND mtime IS ? AND enrich_status = 'done')",
-            (row["id"], method, data, time.time(),
+            (row["id"], method, time.time(),
              row["id"], row["path"], row["size"], row["mtime"]),
         )
+        stored = cur.rowcount > 0
+        if stored:
+            deep.store_data(con, row["id"], data)
         con.commit()
-        return cur.rowcount > 0
+        return stored
     finally:
         con.close()

@@ -18,7 +18,15 @@ def maintenance_stats(_: str = Depends(auth.current_user)):
     return {
         **cleanup.stats(),
         "color_backfill_pending": backfill.pending_count(),
-        "deep_backfill_pending": deep_backfill.pending_count(),
+        **_deep_backfill_stats(),
+    }
+
+
+def _deep_backfill_stats() -> dict:
+    prog = deep_backfill.progress(wait=True)
+    return {
+        "deep_backfill_pending": prog["pending"] if prog else None,
+        "deep_backfill_failed": prog["failed"] if prog else None,
     }
 
 

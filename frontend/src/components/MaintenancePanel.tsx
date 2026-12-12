@@ -33,7 +33,8 @@ interface Stats {
   total: number
   marked_missing: number
   color_backfill_pending: number
-  deep_backfill_pending: number
+  deep_backfill_pending: number | null
+  deep_backfill_failed: number | null
 }
 
 interface CleanupResult {
@@ -64,7 +65,7 @@ export default function MaintenancePanel() {
     queryFn: () => api('/api/maintenance/stats'),
     // Keep the deep-backfill counter moving while it runs.
     refetchInterval: (q) =>
-      deepBackfillEnabled && (q.state.data?.deep_backfill_pending ?? 0) > 0 ? 15000 : false,
+      deepBackfillEnabled && q.state.data?.deep_backfill_pending !== 0 ? 15000 : false,
   })
 
   // Cleanup task.
@@ -128,7 +129,9 @@ export default function MaintenancePanel() {
     const timer = window.setTimeout(() => setDeepSaved(false), 3000)
     return () => window.clearTimeout(timer)
   }, [deepSaved])
-  const deepPending = stats.data?.deep_backfill_pending ?? 0
+  // null = not counted yet (the backend never makes a request wait for it).
+  const deepPending = stats.data?.deep_backfill_pending ?? null
+  const deepFailed = stats.data?.deep_backfill_failed ?? 0
 
   // Ignored duplicate groups ("Ignore group" action in the duplicates view).
   const ignores = useQuery<IgnoreStats>({
@@ -211,11 +214,16 @@ export default function MaintenancePanel() {
             <span className="text-sm text-danger">{(deepBackfillMut.error as Error).message}</span>
           )}
         </div>
-        <p className="mt-3 text-sm text-ink-3">
-          {deepPending > 0
-            ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
-            : t('maint_deep_none')}
-        </p>
+        {deepPending !== null && (
+          <p className="mt-3 text-sm text-ink-3">
+            {deepPending > 0
+              ? `${deepPending.toLocaleString()} ${t('maint_deep_pending')}`
+              : t('maint_deep_none')}
+            {deepFailed > 0 && (
+              <span className="text-warn"> · {deepFailed.toLocaleString()} {t('maint_deep_failed')}</span>
+            )}
+          </p>
+        )}
       </div>
 
       <div className="mt-8 border-t border-line pt-6">

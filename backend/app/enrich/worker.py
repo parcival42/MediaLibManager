@@ -421,6 +421,8 @@ def _backfill_status(paused: bool) -> dict:
     # Batches follow each other with a short claim query in between; a grace
     # period keeps the indicator from flickering off in that gap.
     active = not paused and (_backfilling or time.time() - _backfill_last_end < 5)
+    # Never waits: if another request is computing the counts, the previous
+    # value (or none yet) is reported instead of queueing behind it.
     prog = deep_backfill.progress()
     rate = _backfill_rate() if active else None
     with _backfill_lock:
@@ -428,11 +430,11 @@ def _backfill_status(paused: bool) -> dict:
     return {
         "enabled": True,
         "active": active,
-        "total": prog["total"],
-        "done": prog["done"],
-        "pending": prog["pending"],
+        "total": prog["total"] if prog else None,
+        "done": prog["done"] if prog else None,
+        "pending": prog["pending"] if prog else None,
         "current_files": files if active else [],
-        "eta_seconds": round(prog["pending_bytes"] / rate) if rate else None,
+        "eta_seconds": round(prog["pending_bytes"] / rate) if prog and rate else None,
     }
 
 

@@ -57,9 +57,9 @@ interface EnrichStatus {
 interface DeepBackfillStatus {
   enabled: boolean
   active: boolean
-  total?: number
-  done?: number
-  pending?: number
+  total?: number | null
+  done?: number | null
+  pending?: number | null
   current_files?: string[]
   eta_seconds?: number | null
 }
@@ -280,7 +280,7 @@ function EnrichmentBlock() {
         </div>
       </div>
 
-      {deep?.enabled && (deep.pending ?? 0) > 0 && (
+      {deep?.enabled && (deep.active || (deep.pending ?? 0) > 0) && (
         <div className="flex items-center gap-3 border-t border-line px-4 py-3">
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
@@ -290,8 +290,8 @@ function EnrichmentBlock() {
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-4">
               <span className="text-sm font-medium text-ink-1">
-                {deep.active ? t('deep_backfill_running') : t('deep_backfill_waiting')} ·{' '}
-                {(deep.pending ?? 0).toLocaleString()} {t('deep_backfill_videos_left')}
+                {deep.active ? t('deep_backfill_running') : t('deep_backfill_waiting')}
+                {deep.pending != null && ` · ${deep.pending.toLocaleString()} ${t('deep_backfill_videos_left')}`}
               </span>
               {deep.active && deep.eta_seconds != null && (
                 <span className="shrink-0 text-[11px] font-medium text-ink-2">

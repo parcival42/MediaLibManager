@@ -65,16 +65,27 @@ CREATE INDEX IF NOT EXISTS idx_files_present_type    ON files(present, type, siz
 -- 2-column index would be redundant.
 CREATE INDEX IF NOT EXISTS idx_files_present_stage   ON files(present, enrich_status, enrich_stage, size);
 
--- Deep-compare stage-1 hashes (see enrich/deep.py), one row per video.
--- Kept out of `files` so its rows stay small (long videos reach tens of KB).
--- `data` packs (uint32 ms, uint64 pHash) pairs; method 'failed' with empty
--- data marks an extraction error so the backfill does not retry it. Cleared
--- whenever the file's enrichment is reset (clear_deep_hashes).
+-- Covers the deep-hash backfill's count and candidate pickup (type, status,
+-- present, size) as an index-only scan. Without it every video's `files` row
+-- -- large because of the inline base64 previews -- had to be read, which
+-- under the backfill's own disk load stalled the status endpoints.
+CREATE INDEX IF NOT EXISTS idx_files_type_status ON files(type, enrich_status, present, size);
+
+-- Deep-compare stage-1 hashes (see enrich/deep.py), one row per video, split
+-- in two: `deep_hashes` is small (which videos have hashes, and how they were
+-- made) so "has hashes?" checks stay cheap; `deep_hash_data` holds the blobs
+-- (long videos reach tens of KB). `data` packs (uint32 ms, uint64 pHash)
+-- pairs. Method 'failed' (no data row) marks an extraction error so the
+-- backfill does not retry it. Both are cleared whenever the file's
+-- enrichment is reset (clear_deep_hashes).
 CREATE TABLE IF NOT EXISTS deep_hashes (
     file_id     INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     method      TEXT NOT NULL,   -- dense / keyframes / seek / failed
-    data        BLOB NOT NULL,
     computed_at REAL
+);
+CREATE TABLE IF NOT EXISTS deep_hash_data (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    data    BLOB NOT NULL
 );
 
 -- Pairs of files the user has marked as "not duplicates". Stored as normalised
@@ -268,9 +279,9 @@ def clear_deep_hashes(con: sqlite3.Connection, file_ids: list[int]) -> None:
     are recomputed in the MD5 stage. Part of the caller's transaction."""
     for i in range(0, len(file_ids), 500):
         chunk = file_ids[i:i + 500]
-        con.execute(
-            f"DELETE FROM deep_hashes WHERE file_id IN ({','.join('?' * len(chunk))})", chunk
-        )
+        marks = ",".join("?" * len(chunk))
+        con.execute(f"DELETE FROM deep_hashes WHERE file_id IN ({marks})", chunk)
+        con.execute(f"DELETE FROM deep_hash_data WHERE file_id IN ({marks})", chunk)
 
 
 def connect() -> sqlite3.Connection:
@@ -312,6 +323,31 @@ def _migrate(con: sqlite3.Connection) -> None:
     for name, decl in _ADDED_DUP_GROUP_COLUMNS.items():
         if name not in existing_grp:
             con.execute(f"ALTER TABLE duplicate_groups ADD COLUMN {name} {decl}")
+
+    _split_deep_hashes(con)
+
+
+def _split_deep_hashes(con: sqlite3.Connection) -> None:
+    """The first version of ``deep_hashes`` kept the blob in the same table;
+    move it to ``deep_hash_data`` and rebuild ``deep_hashes`` without it."""
+    cols = {row["name"] for row in con.execute("PRAGMA table_info(deep_hashes)")}
+    if "data" not in cols:
+        return
+    con.execute(
+        "INSERT OR REPLACE INTO deep_hash_data(file_id, data) "
+        "SELECT file_id, data FROM deep_hashes WHERE length(data) > 0"
+    )
+    con.execute(
+        "CREATE TABLE deep_hashes_new ("
+        " file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,"
+        " method TEXT NOT NULL, computed_at REAL)"
+    )
+    con.execute(
+        "INSERT INTO deep_hashes_new(file_id, method, computed_at) "
+        "SELECT file_id, method, computed_at FROM deep_hashes"
+    )
+    con.execute("DROP TABLE deep_hashes")
+    con.execute("ALTER TABLE deep_hashes_new RENAME TO deep_hashes")
 
 
 def _seed_duplicate_links(con: sqlite3.Connection) -> None:

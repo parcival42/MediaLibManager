@@ -545,6 +545,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   maint_deep_on: { de: 'An: wird im Leerlauf nachberechnet', en: 'On: backfilling while idle' },
   maint_deep_off: { de: 'Aus', en: 'Off' },
   maint_deep_saving: { de: 'Speichere…', en: 'Saving…' },
+  maint_deep_failed: { de: 'fehlgeschlagen', en: 'failed' },
   deep_backfill_running: { de: 'Deep-Hashes nachberechnen', en: 'Backfilling deep hashes' },
   deep_backfill_waiting: { de: 'Deep-Hashes: wartet auf Leerlauf', en: 'Deep hashes: waiting for idle' },
   deep_backfill_videos_left: { de: 'Videos offen', en: 'videos left' },

@@ -19,8 +19,9 @@ to 32x32 luminance anyway) and piped as raw bytes, so every frame has a fixed
 size. Stage 2 must hash its frames through ``frame_phash`` / the same filter
 chain so both stages stay comparable.
 
-Storage: one row per video in ``deep_hashes``, ``data`` packed as
-little-endian ``(uint32 milliseconds, uint64 hash)`` pairs (``pack``/``unpack``).
+Storage: one row per video in ``deep_hashes`` (method) and, unless the
+extraction failed, ``deep_hash_data`` (blob), packed as little-endian
+``(uint32 milliseconds, uint64 hash)`` pairs (``pack``/``unpack``).
 """
 import logging
 import re
@@ -186,7 +187,17 @@ def compute(path: str, duration: float | None, size: int | None) -> tuple[str, b
 
 def store(con, file_id: int, method: str, data: bytes) -> None:
     con.execute(
-        "INSERT OR REPLACE INTO deep_hashes(file_id, method, data, computed_at) "
-        "VALUES(?, ?, ?, ?)",
-        (file_id, method, data, time.time()),
+        "INSERT OR REPLACE INTO deep_hashes(file_id, method, computed_at) VALUES(?, ?, ?)",
+        (file_id, method, time.time()),
     )
+    store_data(con, file_id, data)
+
+
+def store_data(con, file_id: int, data: bytes) -> None:
+    """The blob half of ``store``; a failed extraction has no data row."""
+    if data:
+        con.execute(
+            "INSERT OR REPLACE INTO deep_hash_data(file_id, data) VALUES(?, ?)", (file_id, data)
+        )
+    else:
+        con.execute("DELETE FROM deep_hash_data WHERE file_id = ?", (file_id,))
