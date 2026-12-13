@@ -52,12 +52,13 @@ def video_meta(path: str, ftype: str) -> dict:
 
 
 def video_frames_thumb(path: str, duration: float | None) -> dict:
-    """Stage 2 for video. Produces everything the dedup passes need:
+    """Stage 2 for video:
 
     * pHashes of five frames at fixed positions (for the 5-frame compare),
     * a base64 preview of each of those five frames (the UI frame strip),
-    * a mid-point thumbnail,
-    * the deep-compare edge hashes (start/end blocks).
+    * a mid-point thumbnail.
+
+    The deep-compare hashes are computed separately (``enrich/deep.py``).
     """
     if not duration or duration <= 0:
         raise tools.ToolError("no duration available for frame sampling")
@@ -75,16 +76,7 @@ def video_frames_thumb(path: str, duration: float | None) -> dict:
     cols: dict = {
         "frame_hashes": json.dumps(hashes),
         "frames_b64": json.dumps(previews),
-        "edge_hashes": json.dumps(_edge_hashes(path, duration)),
     }
     if thumbnail:
         cols["thumbnail_b64"] = thumbnail
     return cols
-
-
-def _edge_hashes(path: str, duration: float) -> dict:
-    """Deep-compare hashes: one pHash per second from the first and last block."""
-    n = tools.DEEP_BLOCK_SECONDS
-    start = tools.extract_block_phashes(path, 0.0, n)
-    end = tools.extract_block_phashes(path, max(0.0, duration - n), n)
-    return {"start": start, "end": end}

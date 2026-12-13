@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS files (
     phash             TEXT,
     frame_hashes      TEXT,                       -- JSON array of 5 frame pHashes (video)
     frames_b64        TEXT,                       -- JSON array of 5 frame preview JPEGs (video)
-    edge_hashes       TEXT,                       -- JSON {start:[],end:[]} deep-compare pHashes (video)
+    edge_hashes       TEXT,                       -- unused (old deep compare); kept to avoid a table rewrite
     width             INTEGER,
     height            INTEGER,
     duration          REAL,
@@ -331,9 +331,10 @@ def _migrate(con: sqlite3.Connection) -> None:
 
     _split_deep_hashes(con)
 
-    # Settings that no longer exist (the deep compare is now its own scan
-    # instead of an on/off switch of the standard one).
-    con.execute("DELETE FROM settings WHERE key IN ('deep_enabled')")
+    # Settings that no longer exist: the deep compare is now its own scan
+    # instead of an on/off switch of the standard one, and its old block
+    # match fraction has no counterpart in the new two-stage compare.
+    con.execute("DELETE FROM settings WHERE key IN ('deep_enabled', 'deep_min_fraction')")
 
 
 def _split_deep_hashes(con: sqlite3.Connection) -> None:

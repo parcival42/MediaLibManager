@@ -66,8 +66,14 @@ DEFAULTS = {
     "video_frame_threshold": 10,     # Hamming distance per sampled video frame
     "video_min_matches":     4,      # required matches out of 5 frames
     "duration_tolerance":    3.0,    # seconds, duration pre-filter for 5-frame compare
-    "deep_threshold":        10,     # Hamming distance per deep-compare edge frame
-    "deep_min_fraction":     0.3,    # fraction of a block's frames that must match
+    # Deep compare (see dedup/deep_compare.py for the two stages).
+    "deep_threshold":        10,     # stage 1: Hamming distance of a voting hash pair
+    "deep_length_min":       300.0,  # seconds; the length filter applies above this
+    "deep_length_tolerance": 0.2,    # shorter video at least this close to the longer one
+    "deep_verify_positions": 15,     # stage 2: positions checked in the shorter video
+    "deep_verify_threshold": 8,      # stage 2: Hamming distance of a matching frame
+    "deep_verify_window":    5.0,    # stage 2: +- seconds searched around the offset
+    "deep_min_coverage":     0.6,    # stage 2: fraction of positions that must match
     "color_threshold":       0.05,   # mean saturation at/below this = greyscale (B/W); colour and B/W versions never group
     "worker_count":          4,      # parallel threads during enrichment
 }

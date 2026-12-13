@@ -10,14 +10,12 @@ import os
 import subprocess
 from io import BytesIO
 
-import imagehash
 from PIL import Image
 
 # Per-call timeout for the external tools (seconds). Frame extraction on a large
 # file with a slow seek is the worst case, so this is generous.
 PROBE_TIMEOUT = 60
 FRAME_TIMEOUT = 120
-BLOCK_TIMEOUT = 180  # decoding a multi-second edge block costs more than a seek
 
 # exiftool strips Title/Comment "in place" by writing a whole new file and
 # swapping it in (see strip_title_comment) -- unlike the read-only calls
@@ -41,13 +39,6 @@ def strip_timeout(size: int | None) -> int:
 # changing the count or positions would invalidate the whole library's stored
 # frame hashes and force a full re-enrichment.
 FRAME_POSITIONS = (0.1, 0.3, 0.5, 0.7, 0.9)
-
-# Deep ("intensive") compare: pHash one frame per second from the first and last
-# DEEP_BLOCK_SECONDS of a video. Catches re-encoded / trimmed copies whose fixed
-# sample positions no longer line up. Also a fixed constant for the same reason.
-DEEP_BLOCK_SECONDS = 30
-
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 class ToolError(RuntimeError):
@@ -102,50 +93,6 @@ def extract_frame(path: str, timestamp: float) -> Image.Image:
     if not raw:
         raise ToolError("ffmpeg produced no frame")
     return Image.open(BytesIO(raw)).convert("RGB")
-
-
-def _split_png_stream(data: bytes) -> list[bytes]:
-    """Split the concatenated PNG stream from ``image2pipe`` into single PNGs."""
-    frames: list[bytes] = []
-    pos = 0
-    while True:
-        idx = data.find(_PNG_MAGIC, pos)
-        if idx == -1:
-            break
-        nxt = data.find(_PNG_MAGIC, idx + len(_PNG_MAGIC))
-        frames.append(data[idx:nxt] if nxt != -1 else data[idx:])
-        if nxt == -1:
-            break
-        pos = nxt
-    return frames
-
-
-def extract_block_phashes(path: str, start: float, seconds: int) -> list[str]:
-    """pHash one frame per second from ``seconds`` of video starting at ``start``.
-
-    Frames are scaled tiny up front (pHash reduces to 32x32 internally anyway),
-    which keeps the piped stream and per-frame decode cheap. Tolerant: returns
-    whatever it managed to hash, ``[]`` on failure — the deep block is secondary
-    to the main frame hashes.
-    """
-    try:
-        raw = _run(
-            ["ffmpeg", "-v", "quiet", "-ss", f"{max(0.0, start):.3f}", "-i", path,
-             "-t", str(seconds), "-vf", "fps=1,scale=64:64",
-             "-f", "image2pipe", "-vcodec", "png", "-"],
-            BLOCK_TIMEOUT,
-            binary=True,
-        )
-    except ToolError:
-        return []
-    hashes: list[str] = []
-    for chunk in _split_png_stream(raw):
-        try:
-            with Image.open(BytesIO(chunk)) as im:
-                hashes.append(str(imagehash.phash(im)))
-        except Exception:  # noqa: BLE001 - skip an unreadable frame, keep the rest
-            continue
-    return hashes
 
 
 def has_title_or_comment(path: str) -> bool:

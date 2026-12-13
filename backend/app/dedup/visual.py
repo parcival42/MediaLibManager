@@ -14,16 +14,11 @@ Candidate search per pass:
   product on large libraries; see ``bktree``).
 * **Video 5-frame** compares the five fixed-position frame pHashes, gated by a
   duration tolerance; a duration-sorted list keeps the window lookup cheap.
-* **Deep compare** compares the start/end edge blocks (one pHash per second),
-  no duration filter — this is what catches re-encoded or trimmed copies whose
-  fixed sample positions no longer line up. Candidate pairs come from BK-trees
-  over the individual frame hashes; frames shared by many videos (intros,
-  blank frames) are dropped first.
+The deep video compare has its own module (``deep_compare``).
 """
 import bisect
 import json
 import sqlite3
-from collections import Counter
 
 from .bktree import BKTree, hamming, parse_hash
 
@@ -132,99 +127,4 @@ def find_video_links(
                 continue
             if _frame_matches(frames, vids[other][1], frame_threshold) >= min_matches:
                 pairs.add((min(fid, other), max(fid, other)))
-    return pairs
-
-
-def _block_matches(a: list[int], b: list[int], threshold: int, min_fraction: float) -> bool:
-    """True if at least ``min_fraction`` of block ``a``'s frames find a partner
-    within ``threshold`` Hamming distance somewhere in block ``b``."""
-    if not a or not b:
-        return False
-    hits = sum(1 for ha in a if any(hamming(ha, hb) <= threshold for hb in b))
-    return hits / len(a) >= min_fraction
-
-
-# A frame hash shared exactly by more than this many videos (absolute floor /
-# fraction of the pass) is a common studio intro/outro or a blank frame; it
-# says nothing about two videos being the same and, left in, transitively
-# chains unrelated videos into one huge group.
-_COMMON_HASH_MIN = 5
-_COMMON_HASH_FRACTION = 0.01
-# Fewer informative frames than this in a block: too little evidence.
-_MIN_BLOCK_FRAMES = 3
-
-
-def find_deep_links(
-    con: sqlite3.Connection,
-    threshold: int,
-    min_fraction: float,
-    targets: set[int] | None,
-    check_cancelled=None,
-) -> set[tuple[int, int]]:
-    rows = con.execute(
-        "SELECT id, edge_hashes FROM files "
-        "WHERE present = 1 AND type = 'video' AND edge_hashes IS NOT NULL"
-    ).fetchall()
-
-    vids: list[tuple[int, list[int], list[int]]] = []
-    for r in rows:
-        try:
-            eh = json.loads(r["edge_hashes"])
-        except (TypeError, ValueError):
-            continue
-        start = [h for h in (parse_hash(x) for x in eh.get("start", [])) if h is not None]
-        end = [h for h in (parse_hash(x) for x in eh.get("end", [])) if h is not None]
-        if start or end:
-            vids.append((r["id"], start, end))
-
-    # Drop uninformative frames (see _COMMON_HASH_*): count in how many
-    # videos each exact hash occurs.
-    freq: Counter[int] = Counter()
-    for _, start, end in vids:
-        freq.update(set(start) | set(end))
-    common_limit = max(_COMMON_HASH_MIN, int(len(vids) * _COMMON_HASH_FRACTION))
-
-    def informative(block: list[int]) -> list[int]:
-        kept = [h for h in block if freq[h] <= common_limit]
-        return kept if len(kept) >= _MIN_BLOCK_FRAMES else []
-
-    vids = [(vid, informative(s), informative(e)) for vid, s, e in vids]
-    vids = [v for v in vids if v[1] or v[2]]
-
-    # Candidate pairs via BK-trees over the individual frame hashes instead of
-    # comparing every pair of videos (O(n^2) block compares took hours on
-    # large libraries): only videos sharing at least one near frame in the
-    # same block can match at all.
-    start_tree, end_tree = BKTree(), BKTree()
-    for idx, (_, start, end) in enumerate(vids):
-        for h in set(start):
-            start_tree.add(h, idx)
-        for h in set(end):
-            end_tree.add(h, idx)
-
-    sources = {v[0] for v in vids} if targets is None else targets
-    pairs: set[tuple[int, int]] = set()
-    for i, (id_i, start_i, end_i) in enumerate(vids):
-        if check_cancelled and i % 100 == 0:
-            check_cancelled()
-        if id_i not in sources:
-            continue
-        candidates: set[int] = set()
-        for h in set(start_i):
-            candidates.update(start_tree.query(h, threshold))
-        for h in set(end_i):
-            candidates.update(end_tree.query(h, threshold))
-        for j in candidates:
-            id_j, start_j, end_j = vids[j]
-            if _skip(id_i, id_j, sources):
-                continue
-            # _block_matches is directional (fraction of the first block's
-            # frames); always measure from the lower id so a pair gets the
-            # same verdict whichever side it is evaluated from.
-            (sa, ea), (sb, eb) = (start_i, end_i), (start_j, end_j)
-            if id_j < id_i:
-                (sa, ea), (sb, eb) = (sb, eb), (sa, ea)
-            if _block_matches(sa, sb, threshold, min_fraction) or \
-               _block_matches(ea, eb, threshold, min_fraction):
-                pairs.add((min(id_i, id_j), max(id_i, id_j)))
     return pairs

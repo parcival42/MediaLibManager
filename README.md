@@ -18,8 +18,9 @@ database so a file is only ever inspected once.
   multi-stage integrity check (duration + sampled frame hashes) so a strip can never
   silently corrupt a file.
 - **Duplicate detection** — four kinds (strongest first): *exact* (content hash), *visual*
-  (image perceptual hash), *video* (sampled-frame hashes), and *deep* (frame-by-frame
-  comparison). The first three come from "Find duplicates" (also run automatically for new
+  (image perceptual hash), *video* (sampled-frame hashes), and *deep* (hashes over the
+  whole video, matched at a time offset and verified in the files; finds copies with a
+  different intro, a cut-out sequence or a re-encode). The first three come from "Find duplicates" (also run automatically for new
   files), *deep* from its own, much slower "Video compare (deep)" scan. Results are grouped,
   with one copy kept per group by default.
 - **Two-stage scanning** — a fast inventory pass (stat only) discovers files instantly;

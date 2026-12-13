@@ -12,7 +12,7 @@
             exact   (byte-identical copy)
             visual  (re-encoded / scaled image, same pHash)
             video   (re-encoded video, 5 sample frames still match)
-            deep    (trimmed video; sample positions shift, edge blocks match)
+            deep    (trimmed video; sample positions shift, found at a time offset)
 
     All sources are lavfi-generated, so nothing real is committed and the set is
     identical on every machine. ffmpeg uses -y, so re-running overwrites in place.
@@ -76,7 +76,7 @@ cp "$ROOT/CategoryA/PerformerX/scene_a.mp4"   "$ROOT/CategoryC/_unsorted/scene_a
 ffmpeg -y -v error -i "$ROOT/CategoryB/SiteY/photo_b.jpg" -vf scale=300:300 "$ROOT/CategoryC/_unsorted/photo_b_scaled.jpg"
 # video (5-frame): re-encoded at a lower bitrate
 ffmpeg -y -v error -i "$ROOT/CategoryA/PerformerX/scene_b.mp4" -b:v 80k -an -pix_fmt yuv420p "$ROOT/CategoryB/SiteY/scene_b_reenc.mp4"
-# deep: trimmed by an integer second so the 1 fps edge frames realign with the original
+# deep: trimmed by an integer second so the 1 fps deep hashes realign with the original
 ffmpeg -y -v error -ss 2 -i "$ROOT/CategoryA/PerformerX/scene_c.mp4" -an -pix_fmt yuv420p "$ROOT/CategoryC/_unsorted/scene_c_trim.mp4"
 
 echo "---generated---"

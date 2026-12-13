@@ -457,7 +457,12 @@ const DUPLICATE_FIELDS: { key: string; labelKey: string }[] = [
   { key: 'video_min_matches', labelKey: 'settings_field_video_min_matches' },
   { key: 'duration_tolerance', labelKey: 'settings_field_duration_tolerance' },
   { key: 'deep_threshold', labelKey: 'settings_field_deep_threshold' },
-  { key: 'deep_min_fraction', labelKey: 'settings_field_deep_min_fraction' },
+  { key: 'deep_length_min', labelKey: 'settings_field_deep_length_min' },
+  { key: 'deep_length_tolerance', labelKey: 'settings_field_deep_length_tolerance' },
+  { key: 'deep_verify_positions', labelKey: 'settings_field_deep_verify_positions' },
+  { key: 'deep_verify_threshold', labelKey: 'settings_field_deep_verify_threshold' },
+  { key: 'deep_verify_window', labelKey: 'settings_field_deep_verify_window' },
+  { key: 'deep_min_coverage', labelKey: 'settings_field_deep_min_coverage' },
 ]
 
 const ALL_FIELDS = [...LIBRARY_FIELDS, ...DUPLICATE_FIELDS]
@@ -530,7 +535,7 @@ export default function SettingsPage() {
     setSaveError(null)
     // Coerce non-string fields back to numbers before sending. An emptied
     // number field must not silently become 0 (Number('') === 0) -- e.g. a
-    // deep_min_fraction of 0 would make every video match every other one.
+    // deep_min_coverage of 0 would make every candidate pair a duplicate.
     const invalid: string[] = []
     const num = (key: string, labelKey: string) => {
       const raw = form[key]

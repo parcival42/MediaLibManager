@@ -40,7 +40,7 @@ import time
 
 from .. import config, db
 from .bktree import DSU
-from . import exact, visual
+from . import deep_compare, exact, visual
 
 SIMILAR_KINDS = ("visual", "video", "deep")
 
@@ -110,20 +110,35 @@ def find_links(con, targets: set[int] | None, ctx=None) -> set[tuple[int, int, s
     return found
 
 
+def deep_params() -> deep_compare.Params:
+    return deep_compare.Params(
+        threshold=int(config.get("deep_threshold")),
+        length_min=float(config.get("deep_length_min")),
+        length_tolerance=float(config.get("deep_length_tolerance")),
+        verify_positions=int(config.get("deep_verify_positions")),
+        verify_threshold=int(config.get("deep_verify_threshold")),
+        verify_window=float(config.get("deep_verify_window")),
+        min_coverage=float(config.get("deep_min_coverage")),
+        workers=int(config.get("worker_count")),
+    )
+
+
 def find_deep(con, ctx=None) -> set[tuple[int, int, str]]:
-    """Run the deep video compare over the whole library."""
+    """Run the deep video compare over the whole library. Pairs the standard
+    passes already linked as identical or as 5-frame video duplicates are not
+    verified again, so no pair shows up in a deep group as well."""
     if ctx:
         ctx.log("Finding similar videos (deep compare)…")
     same_content = _same_content_check(con)
+    skip = {
+        (r["file_a"], r["file_b"])
+        for r in con.execute(
+            "SELECT file_a, file_b FROM duplicate_links WHERE kind IN ('exact', 'video')"
+        ).fetchall()
+    }
     found = {
         (a, b, "deep")
-        for a, b in visual.find_deep_links(
-            con,
-            int(config.get("deep_threshold")),
-            float(config.get("deep_min_fraction")),
-            None,
-            check_cancelled=ctx.raise_if_cancelled if ctx else None,
-        )
+        for a, b in deep_compare.find_deep_links(con, deep_params(), skip, ctx)
         if not same_content(a, b)
     }
     if ctx:
