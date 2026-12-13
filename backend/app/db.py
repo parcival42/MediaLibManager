@@ -331,6 +331,10 @@ def _migrate(con: sqlite3.Connection) -> None:
 
     _split_deep_hashes(con)
 
+    # Settings that no longer exist (the deep compare is now its own scan
+    # instead of an on/off switch of the standard one).
+    con.execute("DELETE FROM settings WHERE key IN ('deep_enabled')")
+
 
 def _split_deep_hashes(con: sqlite3.Connection) -> None:
     """The first version of ``deep_hashes`` kept the blob in the same table;

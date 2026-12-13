@@ -17,9 +17,11 @@ database so a file is only ever inspected once.
 - **MP4 metadata stripping** — remove embedded Title/Comment atoms, with a backup and a
   multi-stage integrity check (duration + sampled frame hashes) so a strip can never
   silently corrupt a file.
-- **Duplicate detection** — four kinds in a single rebuild (strongest first): *exact* (content hash), *visual*
+- **Duplicate detection** — four kinds (strongest first): *exact* (content hash), *visual*
   (image perceptual hash), *video* (sampled-frame hashes), and *deep* (frame-by-frame
-  comparison). Results are grouped, with one copy kept per group by default.
+  comparison). The first three come from "Find duplicates" (also run automatically for new
+  files), *deep* from its own, much slower "Video compare (deep)" scan. Results are grouped,
+  with one copy kept per group by default.
 - **Two-stage scanning** — a fast inventory pass (stat only) discovers files instantly;
   a background worker then enriches them in cost order (metadata → perceptual hashes →
   deep data), so the library is browsable immediately and gets richer over time.

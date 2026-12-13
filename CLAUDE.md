@@ -59,7 +59,8 @@ The scripts run against the running container and assume the media library is mo
   the media volume via the container's ffmpeg: real files (video / image / audio), broken
   files (ffprobe-error path) and one duplicate pair per detection kind (exact / visual /
   video / deep). `-Clean` wipes the fixtures first. Expected after scan + enrich +
-  duplicate rebuild: exact 2, visual 1, video 1, deep 1, plus 2 files in `error`.
+  "Find duplicates" + "Video compare (deep)": exact 2, visual 1, video 1, deep 1, plus 2
+  files in `error`.
 - **`scripts/smoke-test.ps1 [-Rebuild] [-Fresh] [-Media]`** — end-to-end check of the
   scan + enrichment happy path against the container; prints a PASS/FAIL verdict.
   `-Rebuild` rebuilds the image, `-Fresh` wipes the data dir, `-Media` regenerates the
@@ -67,4 +68,4 @@ The scripts run against the running container and assume the media library is mo
   yet assert duplicate detection.
 
 A typical cold run: `docker compose build` → `generate-testmedia.ps1 -Clean` →
-`docker compose up` → scan + enrich + "Find duplicates" in the UI.
+`docker compose up` → scan + enrich + "Find duplicates" and "Video compare (deep)" in the UI.

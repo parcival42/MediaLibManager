@@ -118,6 +118,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
 
   task_type_scan: { de: 'Inventur-Scan', en: 'Inventory scan' },
   task_type_dedup_rebuild: { de: 'Duplikatsuche', en: 'Duplicate scan' },
+  task_type_dedup_deep: { de: 'Videovergleich (Deep)', en: 'Video compare (deep)' },
   task_type_dedup_ingest: { de: 'Duplikatprüfung neuer Dateien', en: 'Duplicate check of new files' },
   task_type_delete: { de: 'Dateien löschen', en: 'Delete files' },
 
@@ -127,10 +128,14 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   },
   dup_rebuild: { de: 'Duplikate suchen', en: 'Find duplicates' },
   dup_rebuilding: { de: 'Suche läuft…', en: 'Scanning…' },
-  dup_deep_enabled: { de: 'Deep-Vergleich (Video)', en: 'Deep compare (video)' },
-  dup_deep_enabled_hint: {
-    de: 'Vergleicht jedes noch nicht gruppierte Video mit jedem anderen (kein Vorfilter). Bei großen, überwiegend einzigartigen Bibliotheken sehr langsam — dann ausschalten. Gilt ab der nächsten Suche.',
-    en: 'Compares every not-yet-grouped video against every other (no prefilter). Very slow on large, mostly-unique libraries — turn off then. Applies from the next scan.',
+  dup_rebuild_hint: {
+    de: 'Sucht exakte, visuell ähnliche Bild- und Video-Duplikate in der ganzen Bibliothek. Ergebnisse des Videovergleichs (Deep) bleiben erhalten.',
+    en: 'Finds exact, visually similar image and video duplicates across the whole library. Video compare (deep) results are kept.',
+  },
+  dup_rebuild_deep: { de: 'Videovergleich (Deep)', en: 'Video compare (deep)' },
+  dup_rebuild_deep_hint: {
+    de: 'Gründlicher Vergleich aller Videos der Bibliothek anhand von Anfang und Ende. Deutlich langsamer; nutzt nur Videos, deren Deep-Hashes schon berechnet sind. Andere Duplikate bleiben unberührt.',
+    en: 'Thorough compare of all videos in the library by their start and end. Much slower; only uses videos whose deep hashes are already computed. Other duplicates are left as they are.',
   },
   dup_none: { de: 'Keine Duplikate gefunden. Starte die Suche, sobald die Anreicherung läuft.', en: 'No duplicates found. Run a scan once enrichment has progressed.' },
   dup_groups_count: { de: 'Gruppen', en: 'groups' },
@@ -539,8 +544,8 @@ const STRINGS: Record<string, { de: string; en: string }> = {
 
   maint_deep_title: { de: 'Deep-Hashes nachberechnen', en: 'Backfill deep hashes' },
   maint_deep_subtitle: {
-    de: 'Berechnet die Hashes für den Deep-Vergleich bei Videos, die vor Einführung dieser Funktion verarbeitet wurden. Liest jedes betroffene Video vollständig, bei großen Bibliotheken viele Stunden. Läuft nur, wenn die Anreicherung nichts zu tun hat und kein Task aktiv ist, und setzt nach Ausschalten oder Neustart an derselben Stelle fort.',
-    en: 'Computes the deep-compare hashes for videos processed before this feature existed. Reads every affected video completely, many hours on large libraries. Runs only while enrichment is idle and no task is active, and resumes where it left off after switching off or a restart.',
+    de: 'Berechnet die Hashes für den Videovergleich (Deep) bei Videos, die vor Einführung dieser Funktion verarbeitet wurden. Liest jedes betroffene Video vollständig, bei großen Bibliotheken viele Stunden. Läuft nur, wenn die Anreicherung nichts zu tun hat und kein Task aktiv ist, und setzt nach Ausschalten oder Neustart an derselben Stelle fort.',
+    en: 'Computes the video compare (deep) hashes for videos processed before this feature existed. Reads every affected video completely, many hours on large libraries. Runs only while enrichment is idle and no task is active, and resumes where it left off after switching off or a restart.',
   },
   maint_deep_on: { de: 'An: wird im Leerlauf nachberechnet', en: 'On: backfilling while idle' },
   maint_deep_off: { de: 'Aus', en: 'Off' },

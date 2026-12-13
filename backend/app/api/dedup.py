@@ -216,10 +216,19 @@ def list_duplicates(
 
 @router.post("/duplicates/rebuild")
 def rebuild_duplicates(_: str = Depends(auth.current_user)):
-    """Recompute every duplicate link of the whole library (reset; needed
-    after changing detection settings)."""
+    """Recompute the standard duplicate links (exact, visual, video) of the
+    whole library; deep links are left as they are."""
     task_id = runner.create_task("dedup_rebuild", {})
     runner.enqueue(task_id, dedup_rebuild.rebuild)
+    return {"task_id": task_id}
+
+
+@router.post("/duplicates/rebuild-deep")
+def rebuild_deep_duplicates(_: str = Depends(auth.current_user)):
+    """Run the deep video compare over the whole library; replaces only the
+    deep links."""
+    task_id = runner.create_task("dedup_deep", {})
+    runner.enqueue(task_id, dedup_rebuild.rebuild_deep)
     return {"task_id": task_id}
 
 

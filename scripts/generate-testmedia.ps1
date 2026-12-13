@@ -17,7 +17,7 @@
     All sources are lavfi-generated, so nothing real is committed and the set is
     identical on every machine. ffmpeg uses -y, so re-running overwrites in place.
 
-    Expected result after a scan + full enrichment + duplicate rebuild:
+    Expected result after a scan + full enrichment + 'Find duplicates' + 'Video compare (deep)':
         exact: 2 groups   visual: 1   video: 1   deep: 1   |   2 files in error
 
 .PARAMETER Clean
@@ -87,5 +87,5 @@ Step "Generating fixtures via container ffmpeg"
 docker compose exec -T medialibmanager sh -c $gen
 
 Write-Host ""
-Write-Host "Done. Scan + enrich, then 'Find duplicates' should yield:" -ForegroundColor Green
+Write-Host "Done. Scan + enrich, then 'Find duplicates' and 'Video compare (deep)' should yield:" -ForegroundColor Green
 Write-Host "  exact: 2   visual: 1   video: 1   deep: 1   (and 2 files in error)" -ForegroundColor Green

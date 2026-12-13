@@ -171,12 +171,20 @@ export default function Duplicates() {
     setSelected(sel)
   }
 
-  // --- Rebuild (duplicate scan) ---
+  // --- Duplicate scans ---
+  // Two library-wide scans, each replacing only its own links: the standard
+  // one (exact / visual / video) and the deep video compare. One at a time
+  // from this page; `rebuildMode` says which one runs for the button label.
+  type ScanMode = 'standard' | 'deep'
   const [rebuildId, setRebuildId] = useState<string | null>(null)
-  // Always the whole library: recomputes every stored duplicate link.
+  const [rebuildMode, setRebuildMode] = useState<ScanMode>('standard')
   const rebuildMut = useMutation({
-    mutationFn: () =>
-      api<{ task_id: string }>('/api/duplicates/rebuild', { method: 'POST' }),
+    mutationFn: (mode: ScanMode) =>
+      api<{ task_id: string }>(
+        mode === 'deep' ? '/api/duplicates/rebuild-deep' : '/api/duplicates/rebuild',
+        { method: 'POST' },
+      ),
+    onMutate: (mode) => setRebuildMode(mode),
     onSuccess: (d) => setRebuildId(d.task_id),
   })
   const rebuildTask = useTaskPolling(rebuildId, () => {
@@ -184,23 +192,12 @@ export default function Duplicates() {
     setRebuildId(null)
   })
   // rebuildId stays set until a terminal status is seen (covers 'queued');
-  // a poll that gave up (isError) must not keep the button disabled.
+  // a poll that gave up (isError) must not keep the buttons disabled.
   const rebuilding = rebuildMut.isPending || (rebuildId !== null && !rebuildTask.isError)
-
-  // Deep-compare toggle. Persisted as a setting (it governs the all-pairs video
-  // pass, which is expensive on large unique libraries); changing it takes
-  // effect on the next rebuild and on files checked from then on.
-  const settings = useQuery<Record<string, unknown>>({
-    queryKey: ['settings'],
-    queryFn: () => api('/api/settings'),
-    refetchOnWindowFocus: false,
-  })
-  const deepEnabled = settings.data?.deep_enabled !== false
-  const deepMut = useMutation({
-    mutationFn: (enabled: boolean) =>
-      api('/api/settings', { method: 'PUT', body: JSON.stringify({ deep_enabled: enabled }) }),
-    onSuccess: () => settings.refetch(),
-  })
+  const scanLabel = (mode: ScanMode) =>
+    rebuilding && rebuildMode === mode
+      ? `${t('dup_rebuilding')} ${Math.round(rebuildTask.data?.progress ?? 0)}%`
+      : t(mode === 'deep' ? 'dup_rebuild_deep' : 'dup_rebuild')
 
   // --- Delete selected ---
   const [deleteId, setDeleteId] = useState<string | null>(null)
@@ -280,19 +277,25 @@ export default function Duplicates() {
         <h1 className="font-head text-xl font-semibold tracking-tight">{t('nav_duplicates')}</h1>
         <span className="h-5 w-px bg-line" />
         <ScopePicker value={scope} onChange={setScope} />
-        <div className="ml-auto flex items-center gap-4">
-          <Checkbox
-            checked={deepEnabled}
-            disabled={deepMut.isPending || rebuilding}
-            onChange={(v) => deepMut.mutate(v)}
-            title={t('dup_deep_enabled_hint')}
-            label={t('dup_deep_enabled')}
-          />
-          <Button size="sm" onClick={() => rebuildMut.mutate()} disabled={rebuilding}>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="subtle"
+            onClick={() => rebuildMut.mutate('deep')}
+            disabled={rebuilding}
+            title={t('dup_rebuild_deep_hint')}
+          >
             <IconScan />
-            {rebuilding
-              ? `${t('dup_rebuilding')} ${Math.round(rebuildTask.data?.progress ?? 0)}%`
-              : t('dup_rebuild')}
+            {scanLabel('deep')}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => rebuildMut.mutate('standard')}
+            disabled={rebuilding}
+            title={t('dup_rebuild_hint')}
+          >
+            <IconScan />
+            {scanLabel('standard')}
           </Button>
         </div>
       </div>

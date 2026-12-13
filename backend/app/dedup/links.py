@@ -5,12 +5,22 @@ pair of files and kind of evidence (``exact`` / ``visual`` / ``video`` /
 ``deep``). Links are kept until one of their files is checked again, deleted,
 or goes missing, so duplicates are known without a search run.
 
-* **Incremental check** (``ingest``): the given files lose their links and are
-  compared against the whole library in every pass; the links found are
-  stored. Runs as a task at the end of the auto chain
+Detection runs in two independent modes, each owning its own link kinds:
+
+* **Standard** (``find_links``): exact, visual and video (5-frame) links.
+* **Deep** (``find_deep``): the deep video compare, ``deep`` links only. It is
+  expensive and runs only when started by hand.
+
+* **Incremental check** (``ingest``): the given files lose their standard
+  links and are compared against the whole library in the standard passes;
+  the links found are stored. Their deep links stay: files reach this check
+  also after a metadata strip or after coming back, where the picture is
+  unchanged, and files with changed content already lost all their links via
+  ``remove_files``. Runs as a task at the end of the auto chain
   (scan -> enrichment -> strip -> rename -> dedup, see ``enrich.worker``).
-* **Full rebuild** (``rebuild.rebuild``): recomputes every link. Needed only
-  after changing detection settings, or as a reset.
+* **Library scans** (``rebuild.rebuild`` / ``rebuild.rebuild_deep``): recompute
+  the links of one mode for the whole library and leave the other mode's
+  links as they are.
 * **Removal** (``remove_files``): drops the links of files that went missing or
   changed. Deleting a ``files`` row removes its links via ON DELETE CASCADE.
 
@@ -24,7 +34,7 @@ read by the list endpoint and the delete guard (``derive_groups``). Groups are
 the connected components per kind; similarity groups keep one representative
 (lowest id) per MD5, the identical copies being shown in the exact group.
 Groups the user ignored are kept in the cache as they are (greyed out in the
-UI, can be un-ignored) until a full rebuild.
+UI, can be un-ignored) until fewer than two of their files are present.
 """
 import time
 
@@ -42,26 +52,9 @@ def _chunks(ids: list[int]):
         yield ids[i:i + _CHUNK]
 
 
-def find_links(con, targets: set[int] | None, ctx=None) -> set[tuple[int, int, str]]:
-    """Run every detection pass; ``targets=None`` compares the whole library."""
-    threshold = int(config.get("phash_threshold"))
-    grey_cutoff = float(config.get("color_threshold"))
-    frame_threshold = int(config.get("video_frame_threshold"))
-    min_matches = int(config.get("video_min_matches"))
-    duration_tolerance = float(config.get("duration_tolerance"))
-    deep_threshold = int(config.get("deep_threshold"))
-    deep_min_fraction = float(config.get("deep_min_fraction"))
-    deep_enabled = bool(config.get("deep_enabled"))
-
-    def log(msg: str) -> None:
-        if ctx:
-            ctx.log(msg)
-
-    def step(pct: float) -> None:
-        if ctx:
-            ctx.progress(pct)
-            ctx.raise_if_cancelled()
-
+def _same_content_check(con):
+    """Predicate: do two files share the same MD5 (then an exact link already
+    covers them and no similarity link is stored)."""
     md5_of = {
         r["id"]: r["md5"]
         for r in con.execute(
@@ -73,17 +66,39 @@ def find_links(con, targets: set[int] | None, ctx=None) -> set[tuple[int, int, s
         ma = md5_of.get(a)
         return ma is not None and ma == md5_of.get(b)
 
+    return same_content
+
+
+def find_links(con, targets: set[int] | None, ctx=None) -> set[tuple[int, int, str]]:
+    """Run the standard passes (exact, visual, video); ``targets=None``
+    compares the whole library."""
+    threshold = int(config.get("phash_threshold"))
+    grey_cutoff = float(config.get("color_threshold"))
+    frame_threshold = int(config.get("video_frame_threshold"))
+    min_matches = int(config.get("video_min_matches"))
+    duration_tolerance = float(config.get("duration_tolerance"))
+
+    def log(msg: str) -> None:
+        if ctx:
+            ctx.log(msg)
+
+    def step(pct: float) -> None:
+        if ctx:
+            ctx.progress(pct)
+            ctx.raise_if_cancelled()
+
+    same_content = _same_content_check(con)
     found: set[tuple[int, int, str]] = set()
 
     log("Finding exact (MD5) duplicates…")
     found.update((a, b, "exact") for a, b in exact.find_exact_links(con, targets))
-    step(20)
+    step(30)
 
     log("Finding visually similar images…")
     for a, b in visual.find_image_links(con, threshold, grey_cutoff, targets):
         if not same_content(a, b):
             found.add((a, b, "visual"))
-    step(45)
+    step(60)
 
     log("Finding similar videos (5-frame)…")
     for a, b in visual.find_video_links(
@@ -91,27 +106,37 @@ def find_links(con, targets: set[int] | None, ctx=None) -> set[tuple[int, int, s
     ):
         if not same_content(a, b):
             found.add((a, b, "video"))
-    step(70)
-
-    if deep_enabled:
-        log("Finding similar videos (deep compare)…")
-        for a, b in visual.find_deep_links(
-            con, deep_threshold, deep_min_fraction, targets,
-            check_cancelled=ctx.raise_if_cancelled if ctx else None,
-        ):
-            if not same_content(a, b):
-                found.add((a, b, "deep"))
-    else:
-        log("Deep compare disabled — skipping.")
     step(90)
     return found
 
 
-def _delete_links_of(con, file_ids: list[int]) -> None:
+def find_deep(con, ctx=None) -> set[tuple[int, int, str]]:
+    """Run the deep video compare over the whole library."""
+    if ctx:
+        ctx.log("Finding similar videos (deep compare)…")
+    same_content = _same_content_check(con)
+    found = {
+        (a, b, "deep")
+        for a, b in visual.find_deep_links(
+            con,
+            int(config.get("deep_threshold")),
+            float(config.get("deep_min_fraction")),
+            None,
+            check_cancelled=ctx.raise_if_cancelled if ctx else None,
+        )
+        if not same_content(a, b)
+    }
+    if ctx:
+        ctx.progress(90)
+    return found
+
+
+def _delete_links_of(con, file_ids: list[int], keep_deep: bool = False) -> None:
+    kind_sql = " AND kind != 'deep'" if keep_deep else ""
     for chunk in _chunks(file_ids):
         ph = ",".join("?" * len(chunk))
         con.execute(
-            f"DELETE FROM duplicate_links WHERE file_a IN ({ph}) OR file_b IN ({ph})",
+            f"DELETE FROM duplicate_links WHERE (file_a IN ({ph}) OR file_b IN ({ph})){kind_sql}",
             chunk + chunk,
         )
 
@@ -220,12 +245,13 @@ def remove_files(con, file_ids: list[int]) -> None:
 
 
 def ingest(file_ids: list[int], ctx) -> dict:
-    """Check the given files against the whole library and store the result.
+    """Check the given files against the whole library (standard passes) and
+    store the result; their deep links are kept (see the module docstring).
 
     Files no longer present or not (yet) fully enriched only lose their
-    links. The files are removed from ``dedup_pending`` even if the check
-    fails, so a persistent error does not re-trigger the task forever; a full
-    rebuild covers them then.
+    links, deep ones included. The files are removed from ``dedup_pending``
+    even if the check fails, so a persistent error does not re-trigger the
+    task forever; a library scan covers them then.
     """
     con = db.connect()
     try:
@@ -242,7 +268,8 @@ def ingest(file_ids: list[int], ctx) -> dict:
                 )
             ctx.log(f"Checking {len(targets)} file(s) against the library…")
             found = find_links(con, targets, ctx) if targets else set()
-            _delete_links_of(con, file_ids)
+            _delete_links_of(con, sorted(targets), keep_deep=True)
+            _delete_links_of(con, [i for i in file_ids if i not in targets])
             store_links(con, found)
             derive_groups(con)
         finally:
