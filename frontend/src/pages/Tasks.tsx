@@ -141,12 +141,14 @@ function TaskCard({ task }: { task: Task }) {
 
   return (
     <Card>
-      <div className="flex items-center gap-3 px-4 py-3">
+      {/* Wraps on narrow screens: the title keeps at least 12rem and the status
+          pill / cancel button move to a second line instead of squeezing it. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
+          className="flex min-w-[12rem] flex-1 items-center gap-3 rounded-lg text-left"
         >
           <IconChevron
             className={`shrink-0 text-ink-3 transition-transform ${open ? 'rotate-0' : '-rotate-90'}`}
@@ -261,7 +263,7 @@ function EnrichmentBlock() {
           <ProgressBar percent={data.percent} tone={barTone} className="mt-1.5" />
           {data.active && !data.paused && data.frontier_stage !== null && (
             <div className="mt-1.5 text-[11px] text-ink-3">
-              <div className="flex items-baseline justify-between gap-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
                 <span className="font-medium text-ink-2">
                   {t('enrich_phase_label')} {data.frontier_stage + 1}/3 ({t(`enrich_phase_${data.frontier_stage}`)}).{' '}
                   {t('enrich_phase_progress')}: {(data.phase_done ?? 0).toLocaleString()} / {(data.phase_total ?? 0).toLocaleString()}
@@ -288,7 +290,7 @@ function EnrichmentBlock() {
             }`}
           />
           <div className="min-w-0 flex-1">
-            <div className="flex items-baseline justify-between gap-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4">
               <span className="text-sm font-medium text-ink-1">
                 {deep.active ? t('deep_backfill_running') : t('deep_backfill_waiting')}
                 {deep.pending != null && ` · ${deep.pending.toLocaleString()} ${t('deep_backfill_videos_left')}`}
@@ -442,10 +444,10 @@ export default function Tasks() {
   const loadMore = () => setPages((p) => p + 1)
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex flex-col md:h-full">
       <PageHeader title={t('nav_tasks')} subtitle={t('tasks_subtitle')} />
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-auto pr-1">
+      <div className="space-y-5 md:min-h-0 md:flex-1 md:overflow-auto md:pr-1">
         <EnrichmentBlock />
         <DirWatchBlock />
 

@@ -71,7 +71,7 @@ export default function Overview() {
   })
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex flex-col md:h-full">
       <PageHeader
         title={t('nav_overview')}
         subtitle={data ? <LibraryLine data={data} /> : undefined}
@@ -91,7 +91,7 @@ export default function Overview() {
       {!data ? (
         <LoadingPane />
       ) : (
-        <div className="min-h-0 flex-1 space-y-5 overflow-auto pr-1">
+        <div className="space-y-5 md:min-h-0 md:flex-1 md:overflow-auto md:pr-1">
           <RunningCard />
 
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">

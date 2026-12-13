@@ -5,10 +5,14 @@
  * work pages (Library, Rename, Duplicates).
  * Right: running Tasks, system Settings, theme/language toggles and the user
  * menu. Replaces the former left Sidebar + StatusBar.
+ *
+ * Below `md` the bar keeps the same parts but wraps into two rows: brand and
+ * the right-hand chips on top, the main navigation full-width underneath
+ * (scrolling horizontally if it does not fit).
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { NavLink, useNavigate } from 'react-router-dom'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import { IconChevron, IconGear, IconLogout, IconSyncPending } from './icons'
@@ -34,6 +38,35 @@ export default function TopNav({
   const { t, lang, setLang } = useI18n()
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
+  const { pathname } = useLocation()
+
+  // Narrow screens: the nav may overflow horizontally. Keep the active entry
+  // in view and fade the edge(s) that hide further entries.
+  const navRef = useRef<HTMLElement>(null)
+  const [navFade, setNavFade] = useState({ left: false, right: false })
+  const updateNavFade = () => {
+    const el = navRef.current
+    if (!el) return
+    setNavFade({
+      left: el.scrollLeft > 1,
+      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1,
+    })
+  }
+  useEffect(() => {
+    const el = navRef.current
+    if (!el) return
+    el.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    updateNavFade()
+    const ro = new ResizeObserver(updateNavFade)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [pathname])
+  const navMask =
+    navFade.left || navFade.right
+      ? `linear-gradient(to right, ${navFade.left ? 'transparent, black 24px' : 'black'}, ${
+          navFade.right ? 'black calc(100% - 24px), transparent' : 'black'
+        })`
+      : undefined
 
   // Surface whether a task is queued/running in the Tasks chip. Shares the
   // ['tasks'] cache with the Tasks page; polls slowly when nothing is active.
@@ -76,7 +109,7 @@ export default function TopNav({
   }
 
   return (
-    <header className="z-20 mx-3 mt-3 flex h-[58px] shrink-0 items-center gap-3 rounded-2xl border border-line bg-surface-1/85 px-3 shadow-card backdrop-blur-xl">
+    <header className="z-20 mx-2 mt-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-line bg-surface-1/85 px-3 py-2 shadow-card backdrop-blur-xl md:mx-3 md:mt-3 md:h-[58px] md:flex-nowrap md:py-0">
       {/* Brand → Overview */}
       <button
         onClick={() => navigate('/')}
@@ -91,7 +124,13 @@ export default function TopNav({
       </button>
 
       {/* Main functions */}
-      <nav className="ml-1 flex min-w-0 gap-0.5 overflow-x-auto rounded-xl border border-line bg-bg/50 p-1">
+      {/* Main functions: own full-width row below md (order-3), inline from md on */}
+      <nav
+        ref={navRef}
+        onScroll={updateNavFade}
+        style={{ maskImage: navMask, WebkitMaskImage: navMask }}
+        className="order-3 flex w-full min-w-0 gap-0.5 overflow-x-auto rounded-xl border border-line bg-bg/50 p-1 [scrollbar-width:none] md:order-none md:ml-1 md:w-auto [&::-webkit-scrollbar]:hidden"
+      >
         {MAIN.map((item) => (
           <NavLink
             key={item.to}
@@ -99,7 +138,7 @@ export default function TopNav({
             end={item.to === '/'}
             className={({ isActive }) =>
               [
-                'shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition',
+                'flex-1 shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-center text-[13px] font-medium transition md:flex-none md:px-3.5 md:py-1.5',
                 isActive
                   ? 'bg-surface-3 text-accent shadow-sm'
                   : 'text-ink-2 hover:bg-white/5 hover:text-ink-1',

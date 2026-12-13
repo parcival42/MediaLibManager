@@ -96,7 +96,7 @@ export default function History() {
   const isRename = event === 'renamed' || event === 'rename_skipped'
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex flex-col md:h-full">
       <PageHeader
         title={t('history_title')}
         subtitle={`${total.toLocaleString()} ${t('history_entries')}`}
@@ -152,7 +152,7 @@ export default function History() {
             ))}
           </Select>
         )}
-        <div className="relative ml-auto">
+        <div className="relative w-full sm:ml-auto sm:w-auto">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3">
             <IconSearch />
           </span>
@@ -161,12 +161,12 @@ export default function History() {
             onChange={(e) => setQ(e.target.value)}
             placeholder={t('search')}
             aria-label={t('search')}
-            className="w-64 pl-9"
+            className="w-full pl-9 sm:w-64"
           />
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div className="md:min-h-0 md:flex-1 md:overflow-auto">
         {isLoading ? (
           <LoadingPane />
         ) : !data || data.items.length === 0 ? (
@@ -220,8 +220,10 @@ function EventRow({ item }: { item: EventItem }) {
   const renamed = item.event === 'renamed' && item.old_filename
 
   return (
-    <div className="flex items-start gap-4 px-4 py-2.5 text-sm">
-      <span className="w-24 shrink-0 pt-0.5 text-xs tabular-nums text-ink-3">{time}</span>
+    // Below sm the time, the entry and its rule/origin stack instead of sitting
+    // in three columns, so the file name keeps the full width.
+    <div className="flex flex-col gap-1 px-4 py-2.5 text-sm sm:flex-row sm:items-start sm:gap-4">
+      <span className="text-xs tabular-nums text-ink-3 sm:w-24 sm:shrink-0 sm:pt-0.5">{time}</span>
       <div className="min-w-0 flex-1">
         {renamed ? (
           <div className="break-all">
@@ -244,7 +246,7 @@ function EventRow({ item }: { item: EventItem }) {
           </div>
         )}
       </div>
-      <div className="flex shrink-0 flex-col items-end gap-1 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:shrink-0 sm:flex-col sm:items-end">
         {item.rule_id != null && (
           <Link
             to={`/rename?tab=rules&rule=${item.rule_id}`}
