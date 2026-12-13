@@ -12,7 +12,7 @@ are file/heavy actions and go through the serial task queue.
 import json
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from .. import auth, config, db, paths
@@ -211,7 +211,13 @@ def list_duplicates(
         _enrich_group(g, members_by_group.get(g["id"], []), frame_threshold)
         for g in groups
     ]
-    return {"groups": result}
+    # Serialized directly: the payload is plain JSON types already, and
+    # FastAPI's jsonable_encoder walk costs more than the whole query on a
+    # library with thousands of groups.
+    body = json.dumps(
+        {"groups": result}, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    )
+    return Response(content=body, media_type="application/json")
 
 
 @router.post("/duplicates/rebuild")

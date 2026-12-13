@@ -1,5 +1,6 @@
-import { type MouseEvent, useEffect, useMemo, useState } from 'react'
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
 import { formatSize, formatDuration } from '../utils'
@@ -119,6 +120,19 @@ export default function Duplicates() {
       (a, b) => kindRank(a.kind) - kindRank(b.kind) || keepDir(a).localeCompare(keepDir(b)),
     )
   }, [groups, sort])
+
+  // Only the groups in view are rendered: thousands of groups with their
+  // cards cost seconds of rendering and layout otherwise, on every click too.
+  // Group heights vary (member count, card wrapping), so each rendered group
+  // is measured; the estimate is one row of cards.
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const virtualizer = useVirtualizer({
+    count: sortedGroups.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (i) => sortedGroups[i].id,
+    estimateSize: () => 340,
+    overscan: 4,
+  })
 
   // 'kind' sort is meaningless when a single type is already filtered — fall back to 'path'.
   useEffect(() => {
@@ -372,12 +386,22 @@ export default function Duplicates() {
       ) : groups.length === 0 ? (
         <EmptyState text={t('dup_none')} />
       ) : (
-        <div className="min-h-0 flex-1 space-y-3 overflow-auto pr-1">
-          {sortedGroups.map((g) => {
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto pr-1">
+          <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+          {virtualizer.getVirtualItems().map((vi) => {
+            const g = sortedGroups[vi.index]
             const isIgnored = g.ignored
             const groupMarked = g.members.some((m) => selected.has(m.id))
+            const imageMembers = g.members.filter((x) => x.type === 'image')
             return (
-            <Card key={g.id} className={`px-3 pb-3 pt-2 transition ${isIgnored ? 'opacity-40' : ''}`}>
+            <div
+              key={vi.key}
+              data-index={vi.index}
+              ref={virtualizer.measureElement}
+              className="pb-3"
+              style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${vi.start}px)` }}
+            >
+            <Card className={`px-3 pb-3 pt-2 transition ${isIgnored ? 'opacity-40' : ''}`}>
               <div className="mb-2 flex items-center gap-3 text-xs">
                 <Badge tone="neutral">{t(KIND_LABEL[g.kind] ?? g.kind)}</Badge>
                 <span className="tabular-nums text-ink-3">
@@ -402,7 +426,6 @@ export default function Duplicates() {
               </div>
               <div className="flex flex-wrap gap-2.5">
                 {g.members.map((m) => {
-                  const imageMembers = g.members.filter((x) => x.type === 'image')
                   return (
                     <DuplicateCard
                       key={m.id}
@@ -425,8 +448,10 @@ export default function Duplicates() {
                 })}
               </div>
             </Card>
+            </div>
             )
           })}
+          </div>
         </div>
       )}
 
