@@ -84,8 +84,14 @@ def _ffmpeg(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     except subprocess.TimeoutExpired:
         raise ToolError("ffmpeg timed out")
     if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise ToolError(f"ffmpeg failed: {err[-1] if err else proc.returncode}")
+        # The keyframe pass logs one showinfo line per frame; the cause is in
+        # the last other lines (often followed by a bare "Conversion failed!").
+        err = [
+            line.strip() for line in proc.stderr.decode("utf-8", "replace").splitlines()
+            if line.strip() and "showinfo" not in line
+        ]
+        detail = " | ".join(err[-3:]) if err else f"exit code {proc.returncode}"
+        raise ToolError(f"ffmpeg failed: {detail}")
     return proc
 
 
@@ -173,22 +179,24 @@ def extract(path: str, duration: float | None, size: int | None) -> tuple[str, F
     return METHOD_SEEK, frames
 
 
-def compute(path: str, duration: float | None, size: int | None) -> tuple[str, bytes]:
-    """``(method, packed data)`` for a deep_hashes row. A failure is returned
-    as ``failed`` rather than raised: it must not cost the file its MD5, and
-    the stored row keeps the backfill from retrying it endlessly."""
+def compute(path: str, duration: float | None, size: int | None) -> tuple[str, bytes, str | None]:
+    """``(method, packed data, error)`` for a deep_hashes row. A failure is
+    returned as ``failed`` with ffmpeg's message rather than raised: it must
+    not cost the file its MD5, and the stored row keeps the backfill from
+    retrying it endlessly (the maintenance panel can reset it)."""
     try:
         method, frames = extract(path, duration, size)
-        return method, pack(frames)
+        return method, pack(frames), None
     except ToolError as exc:
         log.warning("deep hash extraction failed for %s: %s", path, exc)
-        return METHOD_FAILED, b""
+        return METHOD_FAILED, b"", str(exc)
 
 
-def store(con, file_id: int, method: str, data: bytes) -> None:
+def store(con, file_id: int, method: str, data: bytes, error: str | None = None) -> None:
     con.execute(
-        "INSERT OR REPLACE INTO deep_hashes(file_id, method, computed_at) VALUES(?, ?, ?)",
-        (file_id, method, time.time()),
+        "INSERT OR REPLACE INTO deep_hashes(file_id, method, computed_at, error) "
+        "VALUES(?, ?, ?, ?)",
+        (file_id, method, time.time(), error),
     )
     store_data(con, file_id, data)
 

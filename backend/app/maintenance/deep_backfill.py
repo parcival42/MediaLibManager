@@ -96,6 +96,46 @@ def invalidate_progress() -> None:
     _progress_cache = None
 
 
+def failed_list() -> list[dict]:
+    """Videos whose extraction failed, with ffmpeg's message (``None`` for
+    failures recorded before the message was stored)."""
+    con = db.connect()
+    try:
+        return [dict(r) for r in con.execute(
+            "SELECT f.id, f.path, f.duration, f.size, h.error, h.computed_at "
+            "FROM deep_hashes h JOIN files f ON f.id = h.file_id "
+            "WHERE h.method = ? ORDER BY f.path",
+            (deep.METHOD_FAILED,),
+        ).fetchall()]
+    finally:
+        con.close()
+
+
+def retry_failed(file_ids: list[int] | None = None) -> int:
+    """Drop the ``failed`` rows (all, or of the given files), so the backfill
+    picks those videos up again. Returns the number reset."""
+    con = db.connect()
+    try:
+        if file_ids is None:
+            n = con.execute(
+                "DELETE FROM deep_hashes WHERE method = ?", (deep.METHOD_FAILED,)
+            ).rowcount
+        else:
+            n = 0
+            for i in range(0, len(file_ids), 500):
+                chunk = file_ids[i:i + 500]
+                n += con.execute(
+                    f"DELETE FROM deep_hashes WHERE method = ? "
+                    f"AND file_id IN ({','.join('?' * len(chunk))})",
+                    (deep.METHOD_FAILED, *chunk),
+                ).rowcount
+        con.commit()
+    finally:
+        con.close()
+    invalidate_progress()
+    return n
+
+
 def claim_batch(limit: int) -> list:
     con = db.connect()
     try:
@@ -116,16 +156,16 @@ def claim_batch(limit: int) -> list:
 def process(row) -> bool:
     """Compute and store the hashes of one video. Returns False if the file
     changed meanwhile (the scan reset it; enrichment recomputes them)."""
-    method, data = deep.compute(row["path"], row["duration"], row["size"])
+    method, data, error = deep.compute(row["path"], row["duration"], row["size"])
     con = db.connect()
     try:
         # Only store if the row still describes the file that was read, and
         # never overwrite a row the MD5 stage wrote in the meantime.
         cur = con.execute(
-            "INSERT OR IGNORE INTO deep_hashes(file_id, method, computed_at) "
-            "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM files WHERE id = ? AND path = ? "
+            "INSERT OR IGNORE INTO deep_hashes(file_id, method, computed_at, error) "
+            "SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM files WHERE id = ? AND path = ? "
             "AND size IS ? AND mtime IS ? AND enrich_status = 'done')",
-            (row["id"], method, time.time(),
+            (row["id"], method, time.time(), error,
              row["id"], row["path"], row["size"], row["mtime"]),
         )
         stored = cur.rowcount > 0

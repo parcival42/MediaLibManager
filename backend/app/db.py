@@ -81,7 +81,8 @@ CREATE INDEX IF NOT EXISTS idx_files_type_status ON files(type, enrich_status, p
 CREATE TABLE IF NOT EXISTS deep_hashes (
     file_id     INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
     method      TEXT NOT NULL,   -- dense / keyframes / seek / failed
-    computed_at REAL
+    computed_at REAL,
+    error       TEXT             -- ffmpeg's message when method = 'failed'
 );
 CREATE TABLE IF NOT EXISTS deep_hash_data (
     file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
@@ -330,6 +331,9 @@ def _migrate(con: sqlite3.Connection) -> None:
             con.execute(f"ALTER TABLE duplicate_groups ADD COLUMN {name} {decl}")
 
     _split_deep_hashes(con)
+    deep_cols = {row["name"] for row in con.execute("PRAGMA table_info(deep_hashes)")}
+    if "error" not in deep_cols:
+        con.execute("ALTER TABLE deep_hashes ADD COLUMN error TEXT")
 
     # Settings that no longer exist: the deep compare is now its own scan
     # instead of an on/off switch of the standard one, and its old block

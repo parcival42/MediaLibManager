@@ -5,6 +5,7 @@ Cleanup goes through the serial task queue since it walks the whole library
 rather than reusing the inventory scan's ``present`` flag).
 """
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 
 from .. import auth
 from ..maintenance import backfill, cleanup, deep_backfill
@@ -31,6 +32,23 @@ def deep_backfill_stats(_: str = Depends(auth.current_user)):
         "pending": prog["pending"],
         "failed": prog["failed"],
     }
+
+
+@router.get("/deep-backfill/failed")
+def deep_backfill_failed(_: str = Depends(auth.current_user)):
+    """Videos whose deep-hash extraction failed, with ffmpeg's message."""
+    return {"files": deep_backfill.failed_list()}
+
+
+class RetryRequest(BaseModel):
+    file_ids: list[int] | None = None  # None = every failed video
+
+
+@router.post("/deep-backfill/retry")
+def deep_backfill_retry(req: RetryRequest, _: str = Depends(auth.current_user)):
+    """Reset failed extractions; the backfill computes them again while idle
+    (only if it is switched on)."""
+    return {"reset": deep_backfill.retry_failed(req.file_ids)}
 
 
 @router.post("/cleanup")

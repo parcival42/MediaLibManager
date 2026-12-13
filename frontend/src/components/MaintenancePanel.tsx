@@ -43,6 +43,15 @@ interface DeepBackfillStats {
   failed: number
 }
 
+interface DeepFailedFile {
+  id: number
+  path: string
+  duration: number | null
+  size: number | null
+  error: string | null
+  computed_at: number | null
+}
+
 interface CleanupResult {
   checked: number
   removed: number
@@ -141,6 +150,31 @@ export default function MaintenancePanel() {
     const timer = window.setTimeout(() => setDeepSaved(false), 3000)
     return () => window.clearTimeout(timer)
   }, [deepSaved])
+
+  // Videos whose deep-hash extraction failed: loaded on demand, and can be
+  // reset so the backfill tries them again.
+  const [showFailed, setShowFailed] = useState(false)
+  const failedList = useQuery<{ files: DeepFailedFile[] }>({
+    queryKey: ['maintenance-deep-failed'],
+    queryFn: () => api('/api/maintenance/deep-backfill/failed'),
+    enabled: showFailed,
+  })
+  const retryMut = useMutation({
+    mutationFn: (fileIds: number[] | null) =>
+      api<{ reset: number }>('/api/maintenance/deep-backfill/retry', {
+        method: 'POST',
+        body: JSON.stringify({ file_ids: fileIds }),
+      }),
+    onSuccess: () => {
+      deepStats.refetch()
+      failedList.refetch()
+      qc.invalidateQueries({ queryKey: ['enrichment', 'status'] })
+    },
+  })
+  const failedCount = deepStats.data?.failed ?? 0
+  useEffect(() => {
+    if (failedCount === 0) setShowFailed(false)
+  }, [failedCount])
 
   // Ignored duplicate groups ("Ignore group" action in the duplicates view).
   const ignores = useQuery<IgnoreStats>({
@@ -243,6 +277,56 @@ export default function MaintenancePanel() {
             t('maint_deep_counting')
           )}
         </p>
+
+        {failedCount > 0 && (
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" variant="ghost" onClick={() => setShowFailed((v) => !v)}>
+                {showFailed ? t('maint_deep_failed_hide') : t('maint_deep_failed_show')}
+              </Button>
+              <Button
+                size="sm"
+                variant="subtle"
+                onClick={() => retryMut.mutate(null)}
+                disabled={retryMut.isPending}
+              >
+                {t('maint_deep_retry_all')}
+              </Button>
+              {retryMut.isError && (
+                <span className="text-sm text-danger">{(retryMut.error as Error).message}</span>
+              )}
+            </div>
+            {!deepBackfillEnabled && (
+              <p className="mt-2 text-xs text-ink-3">{t('maint_deep_retry_needs_backfill')}</p>
+            )}
+            {showFailed && (
+              <div className="mt-3 max-h-96 space-y-2 overflow-auto pr-1">
+                {failedList.isLoading && <p className="text-sm text-ink-3">{t('maint_deep_counting')}</p>}
+                {failedList.isError && (
+                  <p className="text-sm text-danger">{(failedList.error as Error).message}</p>
+                )}
+                {failedList.data?.files.map((f) => (
+                  <div key={f.id} className="rounded-lg border border-line bg-surface-2 p-2.5">
+                    <div className="flex items-start gap-3">
+                      <div className="min-w-0 flex-1 break-all font-mono text-[11px] text-ink-2">{f.path}</div>
+                      <Button
+                        size="sm"
+                        variant="link"
+                        onClick={() => retryMut.mutate([f.id])}
+                        disabled={retryMut.isPending}
+                      >
+                        {t('maint_deep_retry_one')}
+                      </Button>
+                    </div>
+                    <div className="mt-1 break-all text-xs text-danger">
+                      {f.error ?? t('maint_deep_no_error')}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="mt-8 border-t border-line pt-6">

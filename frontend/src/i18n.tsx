@@ -561,6 +561,18 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   maint_deep_off: { de: 'Aus', en: 'Off' },
   maint_deep_saving: { de: 'Speichere…', en: 'Saving…' },
   maint_deep_failed: { de: 'fehlgeschlagen', en: 'failed' },
+  maint_deep_failed_show: { de: 'Fehlgeschlagene anzeigen', en: 'Show failed' },
+  maint_deep_failed_hide: { de: 'Fehlgeschlagene ausblenden', en: 'Hide failed' },
+  maint_deep_retry_all: { de: 'Alle erneut versuchen', en: 'Retry all' },
+  maint_deep_retry_one: { de: 'Erneut versuchen', en: 'Retry' },
+  maint_deep_retry_needs_backfill: {
+    de: 'Erneut versucht wird erst, wenn die Nachberechnung eingeschaltet ist.',
+    en: 'Retried only once the backfill is switched on.',
+  },
+  maint_deep_no_error: {
+    de: 'Keine Fehlermeldung gespeichert (vor dieser Version fehlgeschlagen).',
+    en: 'No error message stored (failed before this version).',
+  },
   maint_deep_counting: { de: 'Wird gezählt…', en: 'Counting…' },
   maint_deep_count_error: { de: 'Zählen fehlgeschlagen', en: 'Count failed' },
   ov_deep_backfill: { de: 'Deep-Hashes', en: 'Deep hashes' },
