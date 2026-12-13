@@ -85,6 +85,10 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   next: { de: 'Nächstes', en: 'Next' },
   dup_frame_alt: { de: 'Einzelbild', en: 'Frame' },
   dup_frame_loading: { de: 'Lade volle Auflösung…', en: 'Loading full resolution…' },
+  dup_frame_hint: {
+    de: '←/→ andere Kopie an derselben Stelle · ↑/↓ andere Stelle derselben Kopie',
+    en: '←/→ other copy at the same position · ↑/↓ other position of the same copy',
+  },
   login_failed: { de: 'Anmeldung fehlgeschlagen.', en: 'Sign-in failed.' },
   language_toggle: { de: 'Sprache wechseln', en: 'Switch language' },
   size: { de: 'Größe', en: 'Size' },

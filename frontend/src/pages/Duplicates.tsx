@@ -82,7 +82,9 @@ export default function Duplicates() {
   const [sort, setSort] = useState<SortKey>('kind')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [preview, setPreview] = useState<Member | null>(null)
-  const [frameSrc, setFrameSrc] = useState<string | null>(null)
+  // Frame comparison view: the group's videos with frames, which one and
+  // which strip position is shown.
+  const [frameView, setFrameView] = useState<{ members: Member[]; member: number; pos: number } | null>(null)
   // Group-scoped image lightbox: the group's image members plus the one to show
   // first, so ←/→ flips between visually-identical copies for direct comparison.
   const [lightbox, setLightbox] = useState<{ members: Member[]; start: number } | null>(null)
@@ -393,6 +395,7 @@ export default function Duplicates() {
             const isIgnored = g.ignored
             const groupMarked = g.members.some((m) => selected.has(m.id))
             const imageMembers = g.members.filter((x) => x.type === 'image')
+            const videoMembers = g.members.filter((x) => x.type === 'video' && (x.frame_count ?? 0) > 0)
             return (
             <div
               key={vi.key}
@@ -441,7 +444,13 @@ export default function Duplicates() {
                             })
                           : setPreview(m)
                       }
-                      onOpenFrame={(src) => setFrameSrc(src)}
+                      onOpenFrame={(pos) =>
+                        setFrameView({
+                          members: videoMembers,
+                          member: Math.max(0, videoMembers.findIndex((x) => x.id === m.id)),
+                          pos,
+                        })
+                      }
                       t={t}
                     />
                   )
@@ -466,8 +475,14 @@ export default function Duplicates() {
 
       {preview && <MediaDetail item={preview as FileItem} onClose={() => setPreview(null)} />}
 
-      {frameSrc && (
-        <FrameViewer src={frameSrc} onClose={() => setFrameSrc(null)} t={t} />
+      {frameView && (
+        <FrameViewer
+          members={frameView.members}
+          startMember={frameView.member}
+          startPos={frameView.pos}
+          onClose={() => setFrameView(null)}
+          t={t}
+        />
       )}
     </div>
   )
@@ -488,14 +503,14 @@ function DuplicateCard({
   groupMarked: boolean
   onToggle: () => void
   onOpen: () => void
-  onOpenFrame: (src: string) => void
+  onOpenFrame: (pos: number) => void
   t: (k: string) => string
 }) {
   const Icon = TYPE_ICON_COMP[m.type] ?? TYPE_ICON_COMP.other
   const isVideo = m.type === 'video'
   // Frames are served by URL (like thumbnails) instead of inline base64, so
   // the group list payload stays small.
-  const frames = Array.from({ length: m.frame_count ?? 0 }, (_, i) => `/api/media/${m.id}/frame/${i}`)
+  const frames = Array.from({ length: m.frame_count ?? 0 }, (_, i) => frameUrl(m.id, i))
   const showStrip = isVideo && frames.length > 0
 
   // Directory portion of the path (filename shown separately above it).
@@ -603,7 +618,7 @@ function DuplicateCard({
                 alt={FRAME_POS[i]}
                 loading="lazy"
                 title={`${FRAME_POS[i]}${dist != null ? ` · Δ${dist}` : ''}`}
-                onClick={(e) => { e.stopPropagation(); onOpenFrame(f) }}
+                onClick={(e) => { e.stopPropagation(); onOpenFrame(i) }}
                 className={`h-[50px] min-w-0 flex-1 cursor-zoom-in rounded-md border-2 bg-bg object-contain ${border}`}
               />
             )
@@ -620,49 +635,172 @@ function DuplicateCard({
   )
 }
 
+const frameUrl = (id: number, pos: number) => `/api/media/${id}/frame/${pos}`
+
 /**
- * Full-screen view of one strip frame. The stored strip frame is a tiny
- * preview, so the frame is extracted from the video at full resolution
- * (`/full`); the small one stands in, upscaled, until that has loaded.
+ * Full-screen comparison view of the strip frames of one duplicate group's
+ * videos: ←/→ switches to the next copy at the same position, ↑/↓ to the
+ * previous/next position of the same copy. The stored strip frames are tiny
+ * previews, so each frame is extracted from the video at full resolution
+ * (`/full`); the small one stands in, upscaled, until that has loaded. The
+ * neighbours in all four directions are preloaded so flipping is instant.
  */
 function FrameViewer({
-  src,
+  members,
+  startMember,
+  startPos,
   onClose,
   t,
 }: {
-  src: string
+  members: Member[]
+  startMember: number
+  startPos: number
   onClose: () => void
   t: (k: string) => string
 }) {
-  const [loaded, setLoaded] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const imgClass = 'max-h-[90vh] max-w-[95vw] rounded-lg object-contain'
+  const [mi, setMi] = useState(startMember)
+  const [pos, setPos] = useState(startPos)
+  // Which full-resolution URLs have loaded / failed, so a switch shows the
+  // stand-in of the new frame instead of a stale or broken state.
+  const [loaded, setLoaded] = useState<Set<string>>(() => new Set())
+  const [failed, setFailed] = useState<Set<string>>(() => new Set())
+
+  const count = members.length
+  const framesOf = (i: number) => members[i]?.frame_count ?? 0
+  const clampPos = (i: number, p: number) => Math.max(0, Math.min(p, framesOf(i) - 1))
+  const goMember = (delta: number) => setMi((x) => (x + delta + count) % count)
+  const goPos = (delta: number) => {
+    const n = framesOf(mi)
+    if (n > 0) setPos((p) => (clampPos(mi, p) + delta + n) % n)
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') goMember(-1)
+      else if (e.key === 'ArrowRight') goMember(1)
+      else if (e.key === 'ArrowUp') goPos(-1)
+      else if (e.key === 'ArrowDown') goPos(1)
+      else return
+      e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const m = members[mi]
+  const p = clampPos(mi, pos)
+  const small = frameUrl(m.id, p)
+  const full = `${small}/full`
+  const isLoaded = loaded.has(full)
+  const isFailed = failed.has(full)
+
+  useEffect(() => {
+    const neighbours = [
+      [(mi + 1) % count, p],
+      [(mi - 1 + count) % count, p],
+      [mi, (p + 1) % Math.max(1, framesOf(mi))],
+      [mi, (p - 1 + framesOf(mi)) % Math.max(1, framesOf(mi))],
+    ]
+    for (const [i, q] of neighbours) {
+      const img = new Image()
+      img.src = `${frameUrl(members[i].id, clampPos(i, q))}/full`
+    }
+  }, [mi, p])
+
+  const dist = m.frame_distances?.[p]
+  const match = m.frame_matches?.[p]
+  const navBtn =
+    'absolute top-1/2 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20'
+  const imgClass = 'max-h-full max-w-full rounded-lg object-contain'
+
   return (
     <Modal variant="fullscreen" label={t('dup_frame_alt')} onClose={onClose}>
-      <div className="relative grid flex-1 place-items-center p-4">
-        {!loaded && (
+      <div
+        className="flex items-center gap-3 px-5 py-3 text-sm text-ink-2"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <span className="shrink-0 tabular-nums text-ink-3">
+          {mi + 1} / {count}
+        </span>
+        {m.is_keep && (
+          <Badge tone="accent">
+            <IconCheck width={12} height={12} />
+            {t('dup_keep')}
+          </Badge>
+        )}
+        <span className="min-w-0 flex-1 truncate" title={m.path}>
+          {m.filename}
+        </span>
+        <span className="shrink-0 tabular-nums">
+          {FRAME_POS[p]}
+          {dist != null && (
+            <span className={match ? 'text-ok' : 'text-danger'}> · Δ{dist}</span>
+          )}
+        </span>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          <IconX />
+          {t('close')}
+        </Button>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center px-16">
+        {count > 1 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              goMember(-1)
+            }}
+            aria-label={t('previous')}
+            className={`${navBtn} left-3`}
+          >
+            <IconArrowLeft />
+          </button>
+        )}
+        {!isLoaded && (
           <img
-            src={src}
+            src={small}
             alt={t('dup_frame_alt')}
-            className={`${imgClass} h-[90vh] ${failed ? '' : 'opacity-60 blur-[1px]'}`}
+            className={`${imgClass} h-full ${isFailed ? '' : 'opacity-60 blur-[1px]'}`}
             onClick={(e) => e.stopPropagation()}
           />
         )}
-        {!failed && (
+        {!isFailed && (
           <img
-            src={`${src}/full`}
+            key={full}
+            src={full}
             alt={t('dup_frame_alt')}
-            className={loaded ? imgClass : 'hidden'}
-            onLoad={() => setLoaded(true)}
-            onError={() => setFailed(true)}
+            className={isLoaded ? imgClass : 'hidden'}
+            onLoad={() => setLoaded((s) => new Set(s).add(full))}
+            onError={() => setFailed((s) => new Set(s).add(full))}
             onClick={(e) => e.stopPropagation()}
           />
         )}
-        {!loaded && !failed && (
-          <span className="absolute bottom-6 rounded-md bg-bg/70 px-2 py-1 text-xs text-ink-2">
+        {!isLoaded && !isFailed && (
+          <span className="absolute bottom-3 rounded-md bg-bg/70 px-2 py-1 text-xs text-ink-2">
             {t('dup_frame_loading')}
           </span>
         )}
+        {count > 1 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              goMember(1)
+            }}
+            aria-label={t('next')}
+            className={`${navBtn} right-3`}
+          >
+            <IconArrowRight />
+          </button>
+        )}
+      </div>
+
+      <div
+        className="px-5 py-3 text-center text-xs text-ink-3"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {t('dup_frame_hint')}
       </div>
     </Modal>
   )

@@ -50,7 +50,7 @@ Environment: `AUTH_SECRET` (session signing; set a fixed value so sessions survi
 restarts), `MEDIALIB_DATA` (DB/working dir, default `/data`). All other configuration
 lives in the `settings` table and is edited via the Settings page.
 
-## Helper scripts (PowerShell, in `scripts/`)
+## Helper scripts (in `scripts/`)
 
 The scripts run against the running container and assume the media library is mounted at
 `/media` and the data dir at `/data`.
@@ -66,6 +66,11 @@ The scripts run against the running container and assume the media library is mo
   `-Rebuild` rebuilds the image, `-Fresh` wipes the data dir, `-Media` regenerates the
   *base* fixtures (no duplicates — use `generate-testmedia.ps1` for dedup data). Does not
   yet assert duplicate detection.
+
+- **`scripts/profile-duplicates.py`** (Python, run inside the container:
+  `docker exec -i medialibmanager python - < profile-duplicates.py`) — read-only timing of
+  `GET /api/duplicates`: the member query with and without the large-column expressions,
+  then each step of the endpoint (SQL, group enrichment, JSON encoding) and the payload size.
 
 A typical cold run: `docker compose build` → `generate-testmedia.ps1 -Clean` →
 `docker compose up` → scan + enrich + "Find duplicates" and "Video compare (deep)" in the UI.
