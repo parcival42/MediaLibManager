@@ -467,16 +467,7 @@ export default function Duplicates() {
       {preview && <MediaDetail item={preview as FileItem} onClose={() => setPreview(null)} />}
 
       {frameSrc && (
-        <Modal variant="fullscreen" label={t('dup_frame_alt')} onClose={() => setFrameSrc(null)}>
-          <div className="grid flex-1 place-items-center p-4">
-            <img
-              src={frameSrc}
-              alt={t('dup_frame_alt')}
-              className="max-h-[90vh] max-w-[95vw] rounded-lg object-contain"
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
-        </Modal>
+        <FrameViewer src={frameSrc} onClose={() => setFrameSrc(null)} t={t} />
       )}
     </div>
   )
@@ -626,6 +617,54 @@ function DuplicateCard({
       <div className="mt-0.5 whitespace-pre-wrap break-all font-mono text-[11px] text-ink-3">{dir}</div>
       <div className="mt-0.5 truncate text-[11.5px] tabular-nums text-ink-2">{meta}</div>
     </div>
+  )
+}
+
+/**
+ * Full-screen view of one strip frame. The stored strip frame is a tiny
+ * preview, so the frame is extracted from the video at full resolution
+ * (`/full`); the small one stands in, upscaled, until that has loaded.
+ */
+function FrameViewer({
+  src,
+  onClose,
+  t,
+}: {
+  src: string
+  onClose: () => void
+  t: (k: string) => string
+}) {
+  const [loaded, setLoaded] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const imgClass = 'max-h-[90vh] max-w-[95vw] rounded-lg object-contain'
+  return (
+    <Modal variant="fullscreen" label={t('dup_frame_alt')} onClose={onClose}>
+      <div className="relative grid flex-1 place-items-center p-4">
+        {!loaded && (
+          <img
+            src={src}
+            alt={t('dup_frame_alt')}
+            className={`${imgClass} h-[90vh] ${failed ? '' : 'opacity-60 blur-[1px]'}`}
+            onClick={(e) => e.stopPropagation()}
+          />
+        )}
+        {!failed && (
+          <img
+            src={`${src}/full`}
+            alt={t('dup_frame_alt')}
+            className={loaded ? imgClass : 'hidden'}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+            onClick={(e) => e.stopPropagation()}
+          />
+        )}
+        {!loaded && !failed && (
+          <span className="absolute bottom-6 rounded-md bg-bg/70 px-2 py-1 text-xs text-ink-2">
+            {t('dup_frame_loading')}
+          </span>
+        )}
+      </div>
+    </Modal>
   )
 }
 

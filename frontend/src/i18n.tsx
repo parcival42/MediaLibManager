@@ -84,6 +84,7 @@ const STRINGS: Record<string, { de: string; en: string }> = {
   previous: { de: 'Vorheriges', en: 'Previous' },
   next: { de: 'Nächstes', en: 'Next' },
   dup_frame_alt: { de: 'Einzelbild', en: 'Frame' },
+  dup_frame_loading: { de: 'Lade volle Auflösung…', en: 'Loading full resolution…' },
   login_failed: { de: 'Anmeldung fehlgeschlagen.', en: 'Sign-in failed.' },
   language_toggle: { de: 'Sprache wechseln', en: 'Switch language' },
   size: { de: 'Größe', en: 'Size' },

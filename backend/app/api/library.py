@@ -6,6 +6,7 @@ import mimetypes
 import os
 import sqlite3
 import subprocess
+from io import BytesIO
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -13,6 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from .. import auth, db, events, paths, stash
+from ..enrich import tools
 from ..rename import engine as rename_engine
 from ..tasks import runner
 
@@ -330,6 +332,37 @@ def media_frame(file_id: int, index: int, _: str = Depends(auth.current_user)):
         raise HTTPException(status_code=404, detail="no frame")
     return Response(content=data, media_type="image/jpeg",
                     headers={"Cache-Control": "public, max-age=86400"})
+
+
+@router.get("/media/{file_id}/frame/{index}/full")
+def media_frame_full(file_id: int, index: int, _: str = Depends(auth.current_user)):
+    """One of a video's sampled frames at full resolution, extracted from the
+    file on request. The stored strip frames are tiny previews; this serves
+    the same position (see ``tools.FRAME_POSITIONS``) for close inspection."""
+    if not 0 <= index < len(tools.FRAME_POSITIONS):
+        raise HTTPException(status_code=404, detail="no frame")
+    con = db.connect()
+    row = con.execute(
+        "SELECT path, type, duration FROM files WHERE id = ?", (file_id,)
+    ).fetchone()
+    con.close()
+    if not row or row["type"] != "video" or not row["duration"]:
+        raise HTTPException(status_code=404, detail="no frame")
+    path = row["path"]
+    try:
+        paths.resolve_within_root(path)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="forbidden")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="file no longer on disk")
+    try:
+        frame = tools.extract_frame(path, row["duration"] * tools.FRAME_POSITIONS[index])
+    except (tools.ToolError, OSError):
+        raise HTTPException(status_code=404, detail="no frame")
+    buf = BytesIO()
+    frame.save(buf, format="JPEG", quality=90)
+    return Response(content=buf.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600"})
 
 
 @router.get("/media/{file_id}")
