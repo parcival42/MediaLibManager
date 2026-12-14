@@ -12,6 +12,8 @@ from io import BytesIO
 
 from PIL import Image
 
+from .. import diag
+
 # Per-call timeout for the external tools (seconds). Frame extraction on a large
 # file with a slow seek is the worst case, so this is generous.
 PROBE_TIMEOUT = 60
@@ -48,12 +50,15 @@ class ToolError(RuntimeError):
 def _run(cmd: list[str], timeout: int, binary: bool = False,
          ok_codes: tuple[int, ...] = (0,)) -> bytes | str:
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
+        with diag.timed("subprocess", slow_after=10.0, tool=cmd[0], target=cmd[-1],
+                        nargs=len(cmd), timeout=timeout) as info:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+            info["rc"] = proc.returncode
     except FileNotFoundError:
         raise ToolError(f"{cmd[0]} not found")
     except subprocess.TimeoutExpired:

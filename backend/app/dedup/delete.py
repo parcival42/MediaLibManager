@@ -7,10 +7,11 @@ its links. The groups are re-derived from the remaining links afterwards, so
 the UI never shows a "group" of one or two files that were only connected
 through a deleted one.
 """
+import logging
 import os
 import time
 
-from .. import db, paths
+from .. import db, diag, paths
 from . import links
 
 
@@ -49,7 +50,8 @@ def run_delete(file_ids: list[int], ctx) -> dict:
     freed = 0
     con = db.connect()
     try:
-        protected = _last_copies(con, set(file_ids))
+        with diag.timed("delete guard", slow_after=2.0, stall_after=60.0, files=len(file_ids)):
+            protected = _last_copies(con, set(file_ids))
         for fid in file_ids:
             ctx.raise_if_cancelled()
             if fid in protected:
@@ -68,19 +70,29 @@ def run_delete(file_ids: list[int], ctx) -> dict:
                 ctx.log(f"SKIP (outside media root): {path}")
                 continue
             try:
-                existed = os.path.isfile(path)
+                with diag.timed("delete file", level=logging.INFO, slow_after=2.0,
+                                stall_after=60.0, file_id=fid, size=row["size"],
+                                path=path) as info:
+                    with diag.timed("delete remove", slow_after=2.0, stall_after=60.0,
+                                    file_id=fid):
+                        existed = os.path.isfile(path)
+                        if existed:
+                            os.remove(path)
+                    info["existed"] = existed
+                    with diag.timed("delete db", slow_after=2.0, stall_after=60.0,
+                                    file_id=fid):
+                        if existed:
+                            # Only a file actually removed here frees space; one
+                            # that was already gone just loses its stale row.
+                            con.execute(
+                                "INSERT INTO delete_history(path, filename, size, deleted_at) "
+                                "VALUES(?, ?, ?, ?)",
+                                (path, os.path.basename(path), row["size"], time.time()),
+                            )
+                        con.execute("DELETE FROM files WHERE id = ?", (fid,))
+                        con.commit()
                 if existed:
-                    os.remove(path)
-                    # Only a file actually removed here frees space; one that
-                    # was already gone just loses its stale row.
-                    con.execute(
-                        "INSERT INTO delete_history(path, filename, size, deleted_at) "
-                        "VALUES(?, ?, ?, ?)",
-                        (path, os.path.basename(path), row["size"], time.time()),
-                    )
                     freed += row["size"] or 0
-                con.execute("DELETE FROM files WHERE id = ?", (fid,))
-                con.commit()
                 deleted += 1
             except OSError as exc:
                 errors += 1
@@ -90,8 +102,10 @@ def run_delete(file_ids: list[int], ctx) -> dict:
         # (splits groups that were only connected through a deleted file and
         # drops those left with fewer than two members).
         if deleted:
-            links.derive_groups(con)
-            con.commit()
+            with diag.timed("delete derive_groups", level=logging.INFO, stall_after=60.0,
+                            deleted=deleted):
+                links.derive_groups(con)
+                con.commit()
     finally:
         con.close()
         if deleted:

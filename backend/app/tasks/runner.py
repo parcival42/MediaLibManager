@@ -24,7 +24,7 @@ import time
 import uuid
 from collections import deque
 
-from .. import config, db, events
+from .. import config, db, diag, events
 
 log = logging.getLogger(__name__)
 
@@ -165,6 +165,8 @@ def create_task(task_type: str, params: dict) -> str:
     )
     con.commit()
     con.close()
+    diag.event("task queued", task=task_id, type=task_type, params=json.dumps(params),
+               queue=_queue.qsize(), running=_running_task_id)
     return task_id
 
 
@@ -283,15 +285,20 @@ def _run_one(task_id: str, fn) -> None:
             skip = False
     if skip:
         _update(task_id, status="cancelled", ended_at=time.time())
+        diag.event("task dropped (cancelled while queued)", task=task_id, type=task_type)
         return
 
     # Close the gate under the lease lock so no new enrichment step can begin,
     # then wait for the ones in flight (a long MD5 can take a while).
-    with _enrich_cond:
-        _idle.clear()
-        _enrich_cond.wait_for(lambda: _enrich_inflight == 0)
+    with diag.timed("task wait_enrich", slow_after=1.0, stall_after=30.0,
+                    task=task_id, type=task_type, inflight=_enrich_inflight):
+        with _enrich_cond:
+            _idle.clear()
+            _enrich_cond.wait_for(lambda: _enrich_inflight == 0)
     _update(task_id, status="running", started_at=time.time())
     ctx = TaskContext(task_id)
+    task_sid = diag.open_span("task", start_level=logging.INFO, task=task_id, type=task_type)
+    final = "error"
     try:
         try:
             result = fn(ctx) or {}
@@ -305,8 +312,10 @@ def _run_one(task_id: str, fn) -> None:
             if task_type == "scan":
                 db.bump_files_generation()
         if ctx.cancelled:
+            final = "cancelled"
             _update(task_id, status="cancelled", ended_at=time.time())
         else:
+            final = "done"
             _update(task_id, status="done", progress=100, ended_at=time.time(),
                     result=json.dumps(result))
             # Deliberately outside the try's own error path: a prune failure
@@ -317,12 +326,16 @@ def _run_one(task_id: str, fn) -> None:
             except Exception:
                 log.exception("task history prune failed after task %s", task_id)
     except TaskCancelled:
+        final = "cancelled"
         _update(task_id, status="cancelled", ended_at=time.time())
     except Exception as exc:  # noqa: BLE001 - surfaced to the user via the task log
+        final = f"error: {exc}"[:300]
+        log.exception("task %s (%s) failed", task_id, task_type)
         ctx.log(f"ERROR: {exc}")
         ctx.flush()
         _update(task_id, status="error", ended_at=time.time())
     finally:
+        diag.close_span(task_sid, level=logging.INFO, status=final)
         with _cancel_lock:
             _cancel_requested.discard(task_id)
             _running_task_id = None

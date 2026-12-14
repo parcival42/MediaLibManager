@@ -3,6 +3,7 @@
 Wires up routers, initializes the database, marks orphaned tasks as interrupted
 on startup, and serves the built frontend (SPA fallback) when present.
 """
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, scheduler, stash
+from . import db, diag, scheduler, stash
 from .api import auth as auth_api
 from .api import browse as browse_api
 from .api import dedup as dedup_api
@@ -39,10 +40,14 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Persistent debug log under the data dir (see diag.py).
+diag.setup()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    diag.start_checker()
+    heartbeat = asyncio.create_task(diag.loop_heartbeat()) if diag.enabled() else None
     db.init_db()
     # A running/queued task can only be stale after a restart (no resume model).
     con = db.connect()
@@ -63,9 +68,14 @@ async def lifespan(app: FastAPI):
     stash.stop()
     scheduler.stop()
     enrich_worker.stop()
+    if heartbeat:
+        heartbeat.cancel()
+    diag.event("app shutdown")
 
 
 app = FastAPI(title="MediaLibManager", lifespan=lifespan)
+if diag.enabled():
+    app.add_middleware(diag.RequestLogMiddleware)
 
 app.include_router(auth_api.router)
 app.include_router(browse_api.router)

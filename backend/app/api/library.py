@@ -2,6 +2,7 @@
 import base64
 import binascii
 import json
+import logging
 import mimetypes
 import os
 import sqlite3
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from .. import auth, db, events, paths, stash
+from .. import auth, db, diag, events, paths, stash
 from ..enrich import tools
 from ..rename import engine as rename_engine
 from ..tasks import runner
@@ -276,15 +277,30 @@ def transcode_media(file_id: int, _: str = Depends(auth.current_user)):
 
     def _stream():
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Logged at start too: a transcode that is never closed shows up as an
+        # open span (with its pid) in every stack dump.
+        sid = diag.open_span("transcode", start_level=logging.INFO,
+                             file_id=file_id, pid=proc.pid, target=path)
+        sent = 0
+        status = "eof"
         try:
             while True:
                 chunk = proc.stdout.read(CHUNK)
                 if not chunk:
                     break
+                sent += len(chunk)
                 yield chunk
+        except GeneratorExit:
+            status = "closed by client"
+            raise
+        except BaseException as exc:
+            status = f"{type(exc).__name__}: {exc}"[:300]
+            raise
         finally:
             proc.kill()
             proc.wait()
+            diag.close_span(sid, level=logging.INFO, status=status,
+                            bytes=sent, rc=proc.returncode)
 
     return StreamingResponse(_stream(), media_type="video/mp4",
                              headers={"Cache-Control": "no-cache"})

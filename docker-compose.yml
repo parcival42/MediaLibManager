@@ -10,3 +10,5 @@ services:
     restart: unless-stopped
     environment:
       - AUTH_SECRET=change_me_to_a_long_random_string
+      # Persistent debug log in <data>/logs/debug.log: off (default) / info / debug
+      - MEDIALIB_DEBUG_LOG=off

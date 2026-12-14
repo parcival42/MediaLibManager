@@ -42,7 +42,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import config, db, events, paths
+from .. import config, db, diag, events, paths
 from ..dedup import links as dedup_links
 from ..maintenance import deep_backfill
 from ..metadata import strip
@@ -167,7 +167,10 @@ def _process_one_leased(row) -> None:
     succeeded = False
     deep_row = None
     try:
-        new_stage, cols = _do_stage(row)
+        with diag.timed("enrich stage", slow_after=30.0, file_id=row["id"],
+                        stage=src_stage, type=row["type"], size=row["size"],
+                        path=row["path"]):
+            new_stage, cols = _do_stage(row)
         deep_row = cols.pop(_DEEP_KEY, None)
         cols["enrich_stage"] = new_stage
         cols["error"] = None
@@ -391,7 +394,11 @@ def _backfill_one(row) -> None:
     with _backfill_lock:
         _backfill_files.add(rel)
     try:
-        if deep_backfill.process(row):
+        with diag.timed("deep backfill", slow_after=30.0, file_id=row["id"],
+                        size=row["size"], path=row["path"]) as info:
+            stored = deep_backfill.process(row)
+            info["stored"] = stored
+        if stored:
             with _backfill_lock:
                 _backfill_samples.append((time.time(), row["size"] or 0))
     except Exception:  # noqa: BLE001 - e.g. "database is locked"; retried next round

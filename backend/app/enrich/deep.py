@@ -32,6 +32,7 @@ import time
 import imagehash
 from PIL import Image
 
+from .. import diag
 from .tools import ToolError
 
 log = logging.getLogger(__name__)
@@ -75,10 +76,21 @@ def _timeout(size: int | None) -> int:
     return _TIMEOUT_BASE + int((size or 0) / _MIN_THROUGHPUT)
 
 
+def _input_of(cmd: list[str]) -> str | None:
+    """The file after ``-i`` (for the debug log)."""
+    try:
+        return cmd[cmd.index("-i") + 1]
+    except (ValueError, IndexError):
+        return None
+
+
 def _ffmpeg(args: list[str], timeout: int) -> subprocess.CompletedProcess:
     cmd = ["ffmpeg", "-hide_banner", "-nostats", *args]
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+        with diag.timed("subprocess", slow_after=10.0, tool="ffmpeg", purpose="deep",
+                        target=_input_of(cmd), timeout=timeout) as info:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+            info["rc"] = proc.returncode
     except FileNotFoundError:
         raise ToolError("ffmpeg not found")
     except subprocess.TimeoutExpired:

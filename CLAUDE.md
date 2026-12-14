@@ -47,7 +47,9 @@ docker compose up --build
 ```
 
 Environment: `AUTH_SECRET` (session signing; set a fixed value so sessions survive
-restarts), `MEDIALIB_DATA` (DB/working dir, default `/data`). All other configuration
+restarts), `MEDIALIB_DATA` (DB/working dir, default `/data`), `MEDIALIB_DEBUG_LOG` (`off` default / `info` /
+`debug`: persistent debug log `<data>/logs/debug.log`, see `backend/app/diag.py`; when on,
+stack dumps of all threads are written there automatically on stalls). All other configuration
 lives in the `settings` table and is edited via the Settings page.
 
 ## Helper scripts (in `scripts/`)
