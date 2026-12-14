@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { useI18n } from '../i18n'
@@ -23,10 +23,37 @@ export interface FileItem {
 // Container formats most browsers cannot play via the native <video> element.
 const NON_NATIVE = /\.(mkv|avi|wmv|flv|m4v)$/i
 
+/**
+ * Callback ref for a <video>/<audio> element that stops its download when the
+ * element goes away. Removing the element alone is not enough: Firefox only
+ * suspends the request and keeps the connection, and a handful of such
+ * leftovers from previewing several files use up the browser's six
+ * connections to the server -- every further request of the app (in every
+ * tab) then queues until they time out. Clearing the source and calling
+ * load() aborts the request for real.
+ */
+function useMediaTeardownRef() {
+  const last = useRef<HTMLMediaElement | null>(null)
+  return useCallback((el: HTMLMediaElement | null) => {
+    if (el) {
+      last.current = el
+      return
+    }
+    const old = last.current
+    last.current = null
+    if (old) {
+      old.pause()
+      old.removeAttribute('src')
+      old.load()
+    }
+  }, [])
+}
+
 export default function MediaDetail({ item, onClose }: { item: FileItem; onClose: () => void }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
   const src = `/api/media/${item.id}`
+  const mediaRef = useMediaTeardownRef()
   const TypeIcon = TYPE_ICON_COMP[item.type] ?? TYPE_ICON_COMP.other
 
   const [filename, setFilename] = useState(item.filename)
@@ -74,12 +101,12 @@ export default function MediaDetail({ item, onClose }: { item: FileItem; onClose
       const videoSrc = NON_NATIVE.test(filename) ? `/api/media/${item.id}/transcode` : src
       return (
         <div className="w-full">
-          <video src={videoSrc} controls className="max-h-[60vh] w-full rounded-lg bg-black" />
+          <video ref={mediaRef} src={videoSrc} controls className="max-h-[60vh] w-full rounded-lg bg-black" />
         </div>
       )
     }
     if (item.type === 'audio') {
-      return <audio src={src} controls className="w-full" />
+      return <audio ref={mediaRef} src={src} controls className="w-full" />
     }
     return <p className="text-sm text-ink-3">{t('no_preview')}</p>
   }

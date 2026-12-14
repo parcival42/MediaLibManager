@@ -22,6 +22,7 @@ from ..tasks import runner
 router = APIRouter(prefix="/api")
 
 CHUNK = 1024 * 256
+MAX_RANGE_BYTES = 8 * 1024 * 1024  # cap for an open-ended range response
 # thumbnail_b64 is deliberately excluded: the frontend fetches it via the
 # dedicated /media/{id}/thumb route instead, which keeps this listing payload
 # small and lets the browser cache thumbnails by URL (see media_thumbnail below).
@@ -213,7 +214,13 @@ def _ranged_response(path: str, request: Request) -> StreamingResponse | FileRes
         start_s, end_s = rng.split(",", 1)[0].strip().split("-", 1)
         if start_s:
             start = int(start_s)
-            end = int(end_s) if end_s else file_size - 1
+            # An open-ended range ("bytes=N-", what <video> sends) gets at
+            # most MAX_RANGE_BYTES; the player asks for the next part itself.
+            # Answering it with the whole rest of a large file kept the
+            # connection busy for as long as the browser held the half-read
+            # response -- a few of those exhausted the browser's connections
+            # to this server and stalled the whole app.
+            end = int(end_s) if end_s else start + MAX_RANGE_BYTES - 1
         else:
             # Suffix range "bytes=-N": the last N bytes (players use this to
             # fetch a trailing moov atom).
